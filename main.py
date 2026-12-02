@@ -119,6 +119,8 @@ def enable_windows_dark_titlebar(hwnd: int):
 
 def lock_windows_fullscreen_no_max_btn(hwnd: int):
     """Removes the middle maximize/snap button and disables split-screen resizing cleanly."""
+    if sys.platform != "win32":
+        return
     try:
         user32 = ctypes.windll.user32
         GWL_STYLE = -16
