@@ -39,6 +39,12 @@ def main() -> int:
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         zf.extractall(root)
 
+    if os.name != "nt":
+        for name in os.listdir(target):
+            path = os.path.join(target, name)
+            if os.path.isfile(path):
+                os.chmod(path, os.stat(path).st_mode | 0o755)
+
     if not os.path.isfile(fastboot_path):
         print(f"Error: {os.path.basename(fastboot_path)} not found after extraction", file=sys.stderr)
         return 1
