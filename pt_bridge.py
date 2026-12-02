@@ -8,7 +8,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from usb_transport import DeviceInfo, DeviceMode, find_android_usb_interface
 
-CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+CREATE_NO_WINDOW = 0x08000000
 
 
 def get_platform_tools_dir() -> str:
@@ -52,15 +52,16 @@ def run_tool(
     bin_path = adb_exe() if tool == "adb" else fastboot_exe()
     pt_dir = get_platform_tools_dir()
     cmd = [bin_path] + args
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        stdin=subprocess.DEVNULL,
-        cwd=pt_dir if os.path.isdir(pt_dir) else None,
-        env=_tool_env(),
-        creationflags=CREATE_NO_WINDOW,
-    )
+    popen_kwargs = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT,
+        "stdin": subprocess.DEVNULL,
+        "cwd": pt_dir if os.path.isdir(pt_dir) else None,
+        "env": _tool_env(),
+    }
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = CREATE_NO_WINDOW
+    proc = subprocess.Popen(cmd, **popen_kwargs)
     if proc_holder is not None:
         proc_holder[0] = proc
 
