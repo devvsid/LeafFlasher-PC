@@ -544,8 +544,15 @@ AUTH_SIGNATURE = 2
 AUTH_RSAPUBLICKEY = 3
 
 
+def _adb_key_dir() -> str:
+    if os.name == "nt":
+        base = os.environ.get("APPDATA", os.path.expanduser("~"))
+        return os.path.join(base, "LeafFlasher")
+    return os.path.join(os.path.expanduser("~"), ".android")
+
+
 def _load_or_create_adb_key():
-    key_dir = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "LeafFlasher")
+    key_dir = _adb_key_dir()
     os.makedirs(key_dir, exist_ok=True)
     priv_path = os.path.join(key_dir, "adbkey")
     if os.path.exists(priv_path):
@@ -584,7 +591,7 @@ def _aosp_pubkey_bytes(priv) -> bytes:
     struct_bytes = struct.pack("<II", words, n0inv) + to_le_words(n) + to_le_words(rr) + struct.pack("<I", nums.e)
     import base64
     b64 = base64.b64encode(struct_bytes).decode("ascii")
-    return f"{b64} leaf@windows\x00".encode("ascii")
+    return f"{b64} leaf@leafflasher\x00".encode("ascii")
 
 
 class AdbClient:
