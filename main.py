@@ -107,6 +107,8 @@ def format_bytes(n: int) -> str:
 
 
 def enable_windows_dark_titlebar(hwnd: int):
+    if sys.platform != "win32":
+        return
     try:
         dwmapi = ctypes.windll.dwmapi
         val = ctypes.c_int(1)
