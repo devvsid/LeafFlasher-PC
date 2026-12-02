@@ -4,7 +4,7 @@
 
 # Leaf Flasher PC
 
-**Flash Android ROMs, `payload.bin` OTAs, `.img` partitions, and ADB Sideload ZIPs from your Windows PC with bundled official Platform Tools.**
+**Flash Android ROMs, `payload.bin` OTAs, `.img` partitions, and ADB Sideload ZIPs from your PC with bundled official Platform Tools.**
 
 by **sid_imp** ([GitHub `@devvsid`](https://github.com/devvsid) · [Telegram `@sid_imp`](https://t.me/sid_imp))
 
@@ -37,7 +37,7 @@ by **sid_imp** ([GitHub `@devvsid`](https://github.com/devvsid) · [Telegram `@s
 
 ---
 
-**Leaf Flasher PC** brings the clean workflow of Leaf Flasher to Windows desktops. Designed with a fast PySide6 AMOLED UI and powered by bundled official Google `platform-tools` (`r34.0.5`), multi-threaded `payload.bin` unpacking, and native USB device detection, it handles full ROM flashes, bootloader-to-FastbootD transitions, single-partition flashing, and ADB Sideload without requiring manual PATH setup or PowerShell commands.
+**Leaf Flasher PC** brings the clean workflow of Leaf Flasher to desktop. Designed with a fast PySide6 AMOLED UI and powered by bundled official Google `platform-tools` (`r34.0.5`), multi-threaded `payload.bin` unpacking, and native USB device detection, it handles full ROM flashes, bootloader-to-FastbootD transitions, single-partition flashing, and ADB Sideload without requiring manual PATH setup or shell commands.
 
 > **Prefer flashing phone-to-phone without a PC?** Check out **[Leaf Flasher for Android](https://github.com/devvsid/LeafFlasher)** — the mobile companion app for Android over USB OTG!
 
@@ -49,8 +49,10 @@ Grab the latest Windows binaries directly from **[GitHub Releases](https://githu
 
 | Package | Description |
 | --- | --- |
-| **`LeafFlasher-PC-Setup-v1.0.0.exe`** | Recommended Windows Installer — installs to `%LOCALAPPDATA%\Programs\LeafFlasher`, creates Desktop & Start Menu shortcuts, and registers clean Add/Remove Programs uninstall support. |
-| **`LeafFlasher-PC-v1.0.0.exe`** | Standalone portable executable — zero installation required, bundled with Google Platform Tools `34.0.5`. |
+| **`LeafFlasher-PC-Setup-v1.0.0.exe`** | Recommended Windows installer — installs to `%LOCALAPPDATA%\Programs\LeafFlasher`, creates Desktop & Start Menu shortcuts, and registers clean Add/Remove Programs uninstall support. |
+| **`LeafFlasher-PC-v1.0.0.exe`** | Standalone Windows portable executable — zero installation required, bundled with Google Platform Tools `34.0.5`. |
+
+On Linux, run Leaf Flasher from source for now (see [Build from Source](#build-from-source)). Make sure your user has USB access to Android devices (udev rules) and that `adb`/`fastboot` are available through bundled platform-tools or your system PATH.
 
 Verify file integrity against the published `.sha256` checksums on each release.
 
@@ -110,7 +112,7 @@ Verify file integrity against the published `.sha256` checksums on each release.
 
 ## Features
 
-- **Bundled Official Google Platform Tools (`r34.0.5`)**: Uses proven, battle-tested `fastboot.exe`, `adb.exe`, and WinUSB libraries (`AdbWinApi.dll` / `AdbWinUsbApi.dll`) out of the box with hidden console execution.
+- **Bundled Official Google Platform Tools (`r34.0.5`)**: Uses proven, battle-tested `fastboot`/`adb` binaries out of the box, with hidden console execution on Windows and native platform-tools support on Linux.
 - **Automatic Bootloader & FastbootD Transitions**: Automatically distinguishes physical partitions (flashed in Bootloader) from dynamic/logical partitions (`system`, `product`, `vendor`, `odm`, `my_*`, flashed in `fastbootd`) and seamlessly reboots and waits for FastbootD reconnection mid-flash.
 - **Disconnect & Hang Protection**: Aborts `< waiting for any device >` cleanly if the USB cable drops instead of freezing, and restores live detection immediately.
 - **AOSP Sparse & Direct USB Fallback Engine**: Built-in AOSP sparse chunking (`libsparse` format), `super` / logical partition helpers, and direct `pyusb`/`libusb` detection alongside `pt_bridge`.
@@ -121,8 +123,12 @@ Verify file integrity against the published `.sha256` checksums on each release.
 
 ## How to Use
 
-1. Install **Google USB Driver** / OEM Fastboot & ADB Windows drivers so Windows recognizes your phone in Bootloader, FastbootD, and Recovery modes.
-2. Launch **Leaf Flasher PC** (`LeafFlasher.exe` or via the installed **Leaf Flasher** Desktop shortcut) and connect your phone via USB.
+1. Make sure your PC can talk to Android devices over USB.
+   - **Windows:** Install the **Google USB Driver** / OEM Fastboot & ADB drivers.
+   - **Linux:** Install `android-udev` rules (or your distro's equivalent) and make sure your user has access to USB devices. A reboot or re-login may be needed after changing udev rules.
+2. Launch **Leaf Flasher PC** and connect your phone via USB.
+   - **Windows:** `LeafFlasher.exe` or the installed **Leaf Flasher** shortcut.
+   - **Linux:** run from source with `python main.py`, or launch the built binary.
 3. Wait for the sidebar status card to turn **Bootloader Ready**, **Fastbootd Ready**, or **ADB Sideload Ready**.
 4. Choose your tab (**Flasher**, **Partition**, **Sideload**, or **Tools**), verify your selections, and start flashing.
 
@@ -132,7 +138,10 @@ Verify file integrity against the published `.sha256` checksums on each release.
 
 ## Build from Source
 
-Requires **Python 3.12+** (Windows) and optional **.NET Framework 4** `csc.exe` (included on Windows 10/11) if compiling the setup installer.
+Requires **Python 3.12+**.
+
+- **Windows:** optional **.NET Framework 4** `csc.exe` (included on Windows 10/11) if compiling the setup installer.
+- **Linux:** make sure USB device access is configured (udev rules). You may also want system `adb`/`fastboot` packages as a fallback, but Leaf Flasher can download and use bundled platform-tools.
 
 ```bash
 # 1. Clone the repository
