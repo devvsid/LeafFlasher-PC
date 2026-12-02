@@ -1,0 +1,28 @@
+# Build & Packaging
+build/
+dist/
+*.egg-info/
+*.exe
+*.msi
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Bundled Google Platform Tools (run scripts/download_platform_tools.py to fetch r34.0.5)
+platform-tools/
+platform-tools_*.zip
+
+# IDE & OS
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+Desktop.ini
+
+# Temporary test outputs
+.pytest_cache/
+*.log

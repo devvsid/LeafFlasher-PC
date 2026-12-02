@@ -1,0 +1,28 @@
+Leaf Flasher PC
+Copyright 2026 sid_imp (https://github.com/devvsid)
+
+This product includes software and inspiration from the following open-source projects:
+
+- Leaf Flasher (Android) by sid_imp
+  https://github.com/devvsid/LeafFlasher (Apache-2.0)
+
+- Android SDK Platform-Tools (fastboot, adb, WinUSB DLLs - r34.0.5) & AOSP update_engine / libsparse
+  Copyright (C) The Android Open Source Project (Apache-2.0)
+  https://developer.android.com/tools/releases/platform-tools
+
+- otaripper (syedinsaf) & payload_dumper (vm03)
+  OTA payload.bin parsing and multi-threaded partition extraction references
+
+- nothing_flasher (spike0en)
+  Reference inspiration for fastbootd logical-partition flashing sequences
+
+- PySide6 / Qt for Python (LGPL-3.0)
+  https://www.qt.io/qt-for-python
+
+- PyUSB (BSD-3-Clause) & libusb / libusb-package (LGPL-2.1)
+  https://github.com/pyusb/pyusb
+
+- zstandard (BSD-3-Clause), protobuf (BSD-3-Clause), cryptography (Apache-2.0 / BSD-3-Clause), Pillow (HPND)
+
+- Nunito Font Family (SIL Open Font License 1.1)
+  https://fonts.google.com/specimen/Nunito
