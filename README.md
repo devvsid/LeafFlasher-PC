@@ -158,6 +158,21 @@ python scripts/download_platform_tools.py
 python main.py
 ```
 
+### Build Standalone Binary (Linux)
+
+```bash
+# Build single-file LeafFlasher binary
+python -m PyInstaller --noconfirm --onefile --windowed \
+  --name "LeafFlasher" \
+  --icon "assets/icon.png" \
+  --add-data "assets:assets" \
+  --add-data "platform-tools:platform-tools" \
+  --collect-all libusb_package \
+  main.py
+```
+
+The output binary will be at `dist/LeafFlasher`. Make sure the bundled `platform-tools` binaries are executable if you package them manually.
+
 ### Build Standalone EXE & Windows Installer
 
 ```powershell
