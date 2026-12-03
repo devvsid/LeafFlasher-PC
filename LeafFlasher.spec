@@ -1,4 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
+import sys
+
 from PyInstaller.utils.hooks import collect_all
 
 datas = [('assets', 'assets'), ('platform-tools', 'platform-tools')]
@@ -6,6 +8,8 @@ binaries = []
 hiddenimports = []
 tmp_ret = collect_all('libusb_package')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+
+icon = ['assets/icon.ico'] if sys.platform == 'win32' else ['assets/icon.png']
 
 
 a = Analysis(
@@ -42,5 +46,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=['assets/icon.ico'],
+    icon=icon,
 )

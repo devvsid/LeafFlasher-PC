@@ -1,0 +1,256 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libegl1 libgl1 libxkbcommon0 libdbus-1-3 libxcb-cursor0 \
+            libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libfuse2 \
+            ruby ruby-dev build-essential rpm
+          sudo gem install --no-document fpm
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Download platform-tools
+        run: python scripts/download_platform_tools.py
+
+      - name: Build binary
+        run: |
+          python -m PyInstaller --noconfirm LeafFlasher.spec
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=0.0.0-dev" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Prepare package layout
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
+          ROOT="pkgroot"
+          rm -rf "$ROOT"
+          mkdir -p "$ROOT/usr/bin" "$ROOT/usr/share/applications" "$ROOT/usr/share/icons/hicolor/256x256/apps" "$ROOT/opt/leafflasher"
+          install -m 0755 dist/LeafFlasher "$ROOT/usr/bin/leafflasher"
+          install -m 0644 assets/icon.png "$ROOT/usr/share/icons/hicolor/256x256/apps/leafflasher.png"
+          cat > "$ROOT/usr/share/applications/leafflasher.desktop" <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=Leaf Flasher
+          Comment=Flash Android ROMs, payload.bin OTAs, partitions, and ADB sideloads
+          Exec=/usr/bin/leafflasher
+          Icon=leafflasher
+          Terminal=false
+          Categories=Utility;Development;
+          StartupWMClass=LeafFlasher
+          EOF
+
+      - name: Build .deb package
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
+          fpm -s dir -t deb \
+            -n leafflasher \
+            -v "$VERSION" \
+            --architecture amd64 \
+            --description "Flash Android ROMs, payload.bin OTAs, partitions, and ADB sideloads" \
+            --maintainer "Samaksh Kamboj <samakshk4@gmail.com>" \
+            --license "Apache-2.0" \
+            --url "https://github.com/samakshkambxj/LeafFlasher-PC" \
+            -C pkgroot \
+            .
+
+      - name: Build .rpm package
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
+          fpm -s dir -t rpm \
+            -n leafflasher \
+            -v "$VERSION" \
+            --architecture x86_64 \
+            --description "Flash Android ROMs, payload.bin OTAs, partitions, and ADB sideloads" \
+            --maintainer "Samaksh Kamboj <samakshk4@gmail.com>" \
+            --license "Apache-2.0" \
+            --url "https://github.com/samakshkambxj/LeafFlasher-PC" \
+            -C pkgroot \
+            .
+
+      - name: Build AppImage
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
+          APPDIR="AppDir"
+          rm -rf "$APPDIR"
+          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+          install -m 0755 dist/LeafFlasher "$APPDIR/usr/bin/leafflasher"
+          install -m 0644 assets/icon.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/leafflasher.png"
+          cp "$APPDIR/usr/share/icons/hicolor/256x256/apps/leafflasher.png" "$APPDIR/leafflasher.png"
+          cat > "$APPDIR/usr/share/applications/leafflasher.desktop" <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=Leaf Flasher
+          Comment=Flash Android ROMs, payload.bin OTAs, partitions, and ADB sideloads
+          Exec=leafflasher
+          Icon=leafflasher
+          Terminal=false
+          Categories=Utility;Development;
+          StartupWMClass=LeafFlasher
+          EOF
+          cp "$APPDIR/usr/share/applications/leafflasher.desktop" "$APPDIR/leafflasher.desktop"
+          cat > "$APPDIR/AppRun" <<'APPRUN'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/leafflasher" "$@"
+          APPRUN
+          chmod +x "$APPDIR/AppRun"
+
+          curl -fsSL -o appimagetool-x86_64.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool-x86_64.AppImage
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool-x86_64.AppImage "$APPDIR" "LeafFlasher-${VERSION}-x86_64.AppImage"
+
+      - name: Collect Linux artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
+          mkdir -p release
+          mv ./*.deb "release/LeafFlasher-${VERSION}-amd64.deb" || true
+          mv ./*.rpm "release/LeafFlasher-${VERSION}-x86_64.rpm" || true
+          mv "LeafFlasher-${VERSION}-x86_64.AppImage" "release/" || true
+          cp dist/LeafFlasher "release/LeafFlasher-${VERSION}-linux-x86_64"
+          cd release
+          sha256sum * > "SHA256SUMS-linux-${VERSION}.txt"
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-artifacts
+          path: release/*
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Download platform-tools
+        run: python scripts/download_platform_tools.py
+
+      - name: Build EXE
+        run: |
+          python -m PyInstaller --noconfirm LeafFlasher.spec
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          if (Test-Path $csc) {
+            & $csc /nologo /optimize /target:winexe /win32icon:assets\icon.ico `
+              /out:dist\LeafFlasherSetup.exe `
+              /resource:dist\LeafFlasher.exe,LeafFlasher.exe `
+              /resource:assets\icon.ico,icon.ico `
+              /r:System.Drawing.dll /r:System.Windows.Forms.dll `
+              installer\LeafFlasherSetup.cs
+          } else {
+            Write-Host "csc.exe not found, skipping installer build"
+          }
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=0.0.0-dev" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Collect Windows artifacts
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          New-Item -ItemType Directory -Force -Path release | Out-Null
+          Copy-Item dist\LeafFlasher.exe "release\LeafFlasher-$version-windows-x64.exe"
+          if (Test-Path dist\LeafFlasherSetup.exe) {
+            Copy-Item dist\LeafFlasherSetup.exe "release\LeafFlasher-Setup-$version-windows-x64.exe"
+          }
+          Compress-Archive -Path "release\LeafFlasher-$version-windows-x64.exe" -DestinationPath "release\LeafFlasher-$version-windows-x64.zip" -Force
+          $hashes = Get-ChildItem release | Where-Object { -not $_.Name.StartsWith('SHA256SUMS') } | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)"
+          }
+          $hashes | Set-Content -Path "release\SHA256SUMS-windows-$version.txt"
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-artifacts
+          path: release/*
+
+  release:
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    steps:
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-artifacts
+          path: release/linux
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-artifacts
+          path: release/windows
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release/linux/*
+            release/windows/*

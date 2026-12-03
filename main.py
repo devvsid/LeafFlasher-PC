@@ -107,6 +107,8 @@ def format_bytes(n: int) -> str:
 
 
 def enable_windows_dark_titlebar(hwnd: int):
+    if sys.platform != "win32":
+        return
     try:
         dwmapi = ctypes.windll.dwmapi
         val = ctypes.c_int(1)
@@ -117,6 +119,8 @@ def enable_windows_dark_titlebar(hwnd: int):
 
 def lock_windows_fullscreen_no_max_btn(hwnd: int):
     """Removes the middle maximize/snap button and disables split-screen resizing cleanly."""
+    if sys.platform != "win32":
+        return
     try:
         user32 = ctypes.windll.user32
         GWL_STYLE = -16
@@ -3984,10 +3988,11 @@ class LeafFlasherMainWindow(QMainWindow):
 
 
 def main():
-    try:
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("sidimp.LeafFlasher.Desktop.1")
-    except Exception:
-        pass
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("sidimp.LeafFlasher.Desktop.1")
+        except Exception:
+            pass
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
     ico_path = resource_path(os.path.join("assets", "icon.ico"))
