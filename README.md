@@ -41,13 +41,11 @@
 
 ## Download
 
-Choose your device platform:
-
-| Platform | Edition | Download |
-| --- | --- | --- |
-| **Android** (Phone / USB OTG) | Mobile App | [Android Releases](https://github.com/devvsid/LeafFlasher/releases/latest) |
-| **Windows PC** (64-bit) | Installer & Portable `.exe` | [Windows Releases](https://github.com/devvsid/LeafFlasher-PC/releases/latest) |
-| **Linux PC** (x86_64) | AppImage · `.deb` · `.rpm` · `.tar.gz` | [Linux Releases](https://github.com/devvsid/LeafFlasher-PC/releases/latest) |
+| Your device | Download |
+| :-- | :-- |
+| **Android** (Phone / USB OTG) | [Download APK](https://github.com/devvsid/LeafFlasher/releases/latest) |
+| **Windows PC** (64-bit Installer & Portable) | [Download Windows](https://github.com/devvsid/LeafFlasher-PC/releases/latest) |
+| **Linux PC** (AppImage · .deb · .rpm · .tar.gz) | [Download Linux](https://github.com/devvsid/LeafFlasher-PC/releases/latest) |
 
 All releases are built directly from source by [GitHub Actions](.github/workflows/release.yml).
 

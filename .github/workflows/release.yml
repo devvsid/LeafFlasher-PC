@@ -301,39 +301,34 @@ jobs:
           fi
 
           {
+            echo '### Download'
+            echo ''
+            echo '| Your device | Package |'
+            echo '| :-- | :-- |'
+            echo "| **Windows PC** (Recommended Installer) | [Download Setup (.exe)](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/LeafFlasher-PC-Setup-${VERSION}-windows-x64.exe) |"
+            echo "| **Windows PC** (Portable, no install) | [Download Portable (.exe)](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/LeafFlasher-PC-${VERSION}-windows-x64.exe) |"
+            echo "| **Linux PC** (Universal — works on most distros) | [Download AppImage](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/LeafFlasher-PC-${VERSION}-linux-x86_64.AppImage) |"
+            echo "| **Linux PC** (Debian / Ubuntu) | [Download .deb](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/LeafFlasher-PC-${VERSION}-linux-amd64.deb) |"
+            echo "| **Linux PC** (Fedora / RHEL) | [Download .rpm](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/LeafFlasher-PC-${VERSION}-linux-x86_64.rpm) |"
+            echo "| **Linux PC** (Portable Binary) | [Download .tar.gz](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/LeafFlasher-PC-${VERSION}-linux-x86_64.tar.gz) |"
+            echo '| **Android** (Phone-to-Phone USB OTG) | [Download APK](https://github.com/devvsid/LeafFlasher/releases/latest) |'
+            echo ''
             echo '<div align="center">'
             echo ''
-            echo "<img src=\"https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/assets/banner.png\" alt=\"Leaf Flasher PC Banner\" width=\"760\" />"
+            echo "<img src=\"https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/assets/banner.png\" alt=\"Leaf Flasher PC Banner\" />"
             echo ''
             echo '</div>'
             echo ''
             echo "## <img src=\"https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/assets/icon.png\" width=\"28\" height=\"28\" alt=\"Leaf Flasher PC\" /> Leaf Flasher PC \`${TAG_NAME}\` by \`sid_imp\`"
             echo ''
-            echo 'Open-source Windows & Linux desktop ROM, `payload.bin`, Partition `.img`, and ADB Sideload flasher with bundled Google Platform Tools (`r34.0.5`) and 35-language UI support.'
+            echo 'Open-source Windows & Linux desktop ROM, `payload.bin`, Partition `.img`, and ADB Sideload flasher with bundled Google Platform Tools (`r34.0.5`) and 35 languages.'
             echo ''
             echo "### What's New in ${TAG_NAME}"
             printf '%s\n' "${TAG_NOTES}"
             echo ''
-            echo '### Windows PC Release'
-            echo "- **Setup Installer (Recommended):** [\`LeafFlasher-PC-Setup-${VERSION}-windows-x64.exe\`](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/LeafFlasher-PC-Setup-${VERSION}-windows-x64.exe)"
-            echo "- **Portable Executable:** [\`LeafFlasher-PC-${VERSION}-windows-x64.exe\`](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/LeafFlasher-PC-${VERSION}-windows-x64.exe)"
-            echo ''
-            echo '### Linux PC Release'
-            echo "- **AppImage:** [\`LeafFlasher-PC-${VERSION}-linux-x86_64.AppImage\`](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/LeafFlasher-PC-${VERSION}-linux-x86_64.AppImage)"
-            echo "- **Debian / Ubuntu (.deb):** [\`LeafFlasher-PC-${VERSION}-linux-amd64.deb\`](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/LeafFlasher-PC-${VERSION}-linux-amd64.deb)"
-            echo "- **Fedora / RHEL (.rpm):** [\`LeafFlasher-PC-${VERSION}-linux-x86_64.rpm\`](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/LeafFlasher-PC-${VERSION}-linux-x86_64.rpm)"
-            echo "- **Portable Binary (.tar.gz):** [\`LeafFlasher-PC-${VERSION}-linux-x86_64.tar.gz\`](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/LeafFlasher-PC-${VERSION}-linux-x86_64.tar.gz)"
-            echo ''
-            echo '### Multi-Platform Leaf Flasher'
-            echo '| Platform | Repository | Package |'
-            echo '| --- | --- | --- |'
-            echo '| **Android** (Phone / USB OTG) | [devvsid/LeafFlasher](https://github.com/devvsid/LeafFlasher/releases/latest) | APK |'
-            echo "| **Windows PC** (x64) | [devvsid/LeafFlasher-PC](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG_NAME}) | Setup Installer · Portable \`.exe\` |"
-            echo "| **Linux PC** (x86_64) | [devvsid/LeafFlasher-PC](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG_NAME}) | AppImage · \`.deb\` · \`.rpm\` · \`.tar.gz\` |"
-            echo ''
             echo '### Links'
             echo "- Guide, screenshots & build instructions: [README](https://github.com/${GITHUB_REPOSITORY}#readme)"
-            echo '- Companion Android Edition: [devvsid/LeafFlasher](https://github.com/devvsid/LeafFlasher)'
+            echo '- Companion Android App: [devvsid/LeafFlasher](https://github.com/devvsid/LeafFlasher)'
             echo '- Telegram: [@sid_imp](https://t.me/sid_imp)'
           } > release/release-body.md
 
