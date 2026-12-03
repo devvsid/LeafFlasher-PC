@@ -14,7 +14,7 @@ namespace LeafFlasherSetup
     {
         private const string AppName = "Leaf Flasher";
         private const string AppPublisher = "sid_imp";
-        private const string AppVersion = "1.0.0";
+        private const string AppVersion = "1.1.0";
         private const string ExeName = "LeafFlasher.exe";
         private const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\LeafFlasher";
 
