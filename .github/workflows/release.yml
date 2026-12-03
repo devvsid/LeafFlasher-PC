@@ -294,10 +294,10 @@ jobs:
           fi
           if [ -z "${TAG_NOTES}" ]; then
             TAG_NOTES=$(printf '%s\n' \
-              '- Linux PC support (AppImage, .deb, .rpm, portable tar.gz) and unified CI builds' \
-              '- 35-language UI support with instant language switcher and RTL layout support' \
-              '- Optional post-flash PC storage cleanup prompt for unpacked ROM work folders (deletes only with confirmation)' \
-              '- Multi-platform Windows + Linux release built via GitHub Actions with bundled Google Platform Tools r34.0.5')
+              '- Fixed live 35-language UI switching and persistence across restarts' \
+              '- Added Windows AssemblyInfo / file version metadata and expanded localization coverage' \
+              '- Optional post-flash PC storage cleanup prompt for unpacked ROM work folders' \
+              '- Improved multi-platform README guides and responsive screenshots')
           fi
 
           {

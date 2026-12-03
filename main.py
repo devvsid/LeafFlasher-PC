@@ -1502,12 +1502,14 @@ def show_language_picker(parent: QWidget, anchor: Optional[QWidget] = None) -> O
 
     for meta in list_languages():
         code = meta["code"]
-        b = GlowButton(f"{meta['native']}   •   {meta['name']}  ({code})", glow_color="#1ED484")
+        is_cur = (code == cur_code)
+        prefix = "✓  " if is_cur else ""
+        b = GlowButton(f"{prefix}{meta['native']}   •   {meta['name']}  ({code})", glow_color="#1ED484")
         b.setObjectName("ChoiceBtn")
-        b.setProperty("selected", code == cur_code)
-        b.setStyleSheet("text-align: left; padding-left: 16px;")
+        b.setProperty("selected", is_cur)
+        b.setFixedHeight(42)
 
-        def pick(c=code):
+        def pick(_checked=False, c=code):
             chosen[0] = c
             dlg.accept()
 
@@ -2374,10 +2376,10 @@ class LeafFlasherMainWindow(QMainWindow):
         s1l = QVBoxLayout(s1)
         s1l.setContentsMargins(0, 0, 0, 0)
         s1l.setSpacing(10)
-        lbl_w = QLabel("Erase your old apps & data? Pick Yes when switching ROMs, or No when dirty-flashing an update.")
-        lbl_w.setWordWrap(True)
-        lbl_w.setStyleSheet("color: #9BB0A5; font-size: 12px; font-weight: 600;")
-        s1l.addWidget(lbl_w)
+        self.lbl_wipe_prompt = QLabel("Erase your old apps & data? Pick Yes when switching ROMs, or No when dirty-flashing an update.")
+        self.lbl_wipe_prompt.setWordWrap(True)
+        self.lbl_wipe_prompt.setStyleSheet("color: #9BB0A5; font-size: 12px; font-weight: 600;")
+        s1l.addWidget(self.lbl_wipe_prompt)
         wrow = QHBoxLayout()
         wrow.setSpacing(12)
         self.btn_wipe_yes = OneUiRichChoiceCard(
@@ -2409,10 +2411,10 @@ class LeafFlasherMainWindow(QMainWindow):
         s2l = QVBoxLayout(s2)
         s2l.setContentsMargins(0, 0, 0, 0)
         s2l.setSpacing(10)
-        lbl_ex = QLabel("Attach super_empty.img, or a Magisk / KernelSU patched boot.img or init_boot.img:")
-        lbl_ex.setWordWrap(True)
-        lbl_ex.setStyleSheet("color: #9BB0A5; font-size: 12px; font-weight: 600;")
-        s2l.addWidget(lbl_ex)
+        self.lbl_extra_prompt = QLabel("Attach super_empty.img, or a Magisk / KernelSU patched boot.img or init_boot.img:")
+        self.lbl_extra_prompt.setWordWrap(True)
+        self.lbl_extra_prompt.setStyleSheet("color: #9BB0A5; font-size: 12px; font-weight: 600;")
+        s2l.addWidget(self.lbl_extra_prompt)
         ex_row = QHBoxLayout()
         ex_row.setSpacing(12)
         self.btn_add_extra_ex = OneUiRichChoiceCard(
@@ -2445,10 +2447,10 @@ class LeafFlasherMainWindow(QMainWindow):
         s3l = QVBoxLayout(s3)
         s3l.setContentsMargins(0, 0, 0, 0)
         s3l.setSpacing(10)
-        lbl_v = QLabel("Disable dm-verity Verification? Pick Yes for Port ROMs or GSIs, Keep Default for official ROMs.")
-        lbl_v.setWordWrap(True)
-        lbl_v.setStyleSheet("color: #9BB0A5; font-size: 12px; font-weight: 600;")
-        s3l.addWidget(lbl_v)
+        self.lbl_verity_prompt = QLabel("Disable dm-verity Verification? Pick Yes for Port ROMs or GSIs, Keep Default for official ROMs.")
+        self.lbl_verity_prompt.setWordWrap(True)
+        self.lbl_verity_prompt.setStyleSheet("color: #9BB0A5; font-size: 12px; font-weight: 600;")
+        s3l.addWidget(self.lbl_verity_prompt)
         vrow = QHBoxLayout()
         vrow.setSpacing(12)
         self.btn_verity_yes = OneUiRichChoiceCard(
@@ -4154,6 +4156,8 @@ class LeafFlasherMainWindow(QMainWindow):
     def _retranslate_ui(self):
         self.setLayoutDirection(Qt.RightToLeft if is_rtl() else Qt.LeftToRight)
         self.btn_lang.setToolTip(tr("pc_select_language", "Choose App Language"))
+        self.btn_tour.setToolTip(tr("ui_got_it", "Open App Guide"))
+        self.btn_refresh.setToolTip(tr("action_reset", "Refresh USB Connection"))
 
         nav_keys = ("tab_flasher", "tab_partition", "tab_sideload", "tab_tools")
         nav_defaults = ("Flasher", "Partition", "Sideload", "Tools")
@@ -4161,8 +4165,8 @@ class LeafFlasherMainWindow(QMainWindow):
             btn.setText(f"   {tr(k, d)}")
 
         self.lbl_log_title.setText(tr("ui_leaves_log", "Leaves Log"))
-        self.btn_copy_log.setText(tr("pc_copy", "Copy"))
-        self.btn_clr_log.setText(tr("pc_clear", "Clear"))
+        self.btn_copy_log.setText(tr("pc_copy", tr("ui_copy_logs", "Copy")))
+        self.btn_clr_log.setText(tr("ui_clear", "Clear"))
 
         self.lbl_rom_card_title.setText(tr("ui_choose_rom_file_or_folder", "Choose ROM File or Folder"))
         if not self.rom_items:
@@ -4170,7 +4174,7 @@ class LeafFlasherMainWindow(QMainWindow):
             self.btn_rom_files.setText(f"{tr('ui_files', 'Files')} (0)")
         else:
             self.btn_rom_files.setText(f"{tr('ui_files', 'Files')} ({len(self.rom_items)})")
-        self.btn_pick_rom_zip.setText(tr("pc_rom_zip_btn", "ROM .zip / payload.bin"))
+        self.btn_pick_rom_zip.setText(tr("ui_rom_zip_file", "ROM .zip / payload.bin"))
         self.btn_pick_rom_dir.setText(tr("ui_rom_folder", "ROM Folder"))
 
         self.lbl_slot_hdr.setText(tr("ui_target_slot", "Target Slot"))
@@ -4182,16 +4186,19 @@ class LeafFlasherMainWindow(QMainWindow):
         self.btn_reb_stay.setTitle(tr("ui_stay_here", "Stay Here"))
         self.btn_reb_stay.setSubtitle(tr("ui_do_not_auto_restart", "Keep device in current mode"))
 
+        self.lbl_wipe_prompt.setText(tr("ui_pick_yes_when_changing_to_a_new_rom_pick_n", "Erase your old apps & data? Pick Yes when switching ROMs, or No when dirty-flashing an update."))
         self.btn_wipe_yes.setTitle(tr("ui_yes_clean_flash", "Yes • Clean Flash"))
         self.btn_wipe_yes.setSubtitle(tr("ui_erases_all_apps_accounts_photos_internal_s", "Erases apps, accounts, photos & internal storage"))
         self.btn_wipe_no.setTitle(tr("ui_no_dirty_flash", "No • Dirty Flash"))
         self.btn_wipe_no.setSubtitle(tr("ui_keeps_existing_apps_photos_user_logins_saf", "Keeps existing apps, photos & user logins safe"))
 
+        self.lbl_extra_prompt.setText(tr("ui_note_optional_you_can_attach_super_empty_i", "Attach super_empty.img, or a Magisk / KernelSU patched boot.img or init_boot.img:"))
         self.btn_add_extra_ex.setTitle(tr("ui_pick_img_files", "+ Pick .img Files"))
         self.btn_add_extra_ex.setSubtitle(tr("ui_attach_super_empty_img_rooted_boot_init_bo", "Attach super_empty.img, rooted boot / init_boot & more"))
         self.btn_clr_extra_ex.setTitle(tr("ui_no_keep_default", "No • Keep Default"))
         self.btn_clr_extra_ex.setSubtitle(tr("ui_just_install_the_normal_files_that_came_in", "Use the normal images that came in the ROM"))
 
+        self.lbl_verity_prompt.setText(tr("ui_disable_dm_verity_verification", "Disable dm-verity Verification?"))
         self.btn_verity_yes.setTitle(tr("ui_yes", "Yes"))
         self.btn_verity_yes.setSubtitle(tr("ui_disables_dm_verity_vbmeta_verification_for", "Disables dm-verity & vbmeta verification for custom ports"))
         self.btn_verity_no.setTitle(tr("ui_keep_default", "Keep Default"))
@@ -4204,24 +4211,26 @@ class LeafFlasherMainWindow(QMainWindow):
         self.btn_cancel_flash.setText(tr("action_cancel", "Cancel"))
 
         self.lbl_single_title.setText(tr("ui_flash_one_image", "Flash One Image"))
-        self.btn_pick_img.setText("  " + tr("pc_pick_img_file", "Pick .img File"))
+        self.btn_pick_img.setText("  " + tr("pc_pick_img_file", tr("ui_choose_image", "Pick .img File")))
         self.btn_chg_part.setText(tr("action_change", "Change"))
-        self.btn_flash_single.setText(tr("pc_flash_partition", "Flash Partition"))
+        self.chk_disable_avb.setText(tr("ui_disable_avb", "Disable AVB"))
+        self.btn_flash_single.setText(tr("pc_flash_partition", tr("action_start_flashing", "Flash Partition")))
         self.lbl_extract_title.setText(tr("ui_extract_1_or_more_img_from_zip", "Extract 1 or more img from zip"))
+        self.lbl_extract_sub.setText(tr("ui_save_boot_init_boot_dtbo_to_downloads_for", "Save boot, init_boot, dtbo… to Downloads/LeafFlasher for KernelSU / Magisk patching"))
         self.btn_pick_zip_ex.setText("  " + tr("ui_pick_rom_zip_archive", "Pick ROM .zip Archive"))
 
         self.lbl_sideload_title.setText(tr("ui_adb_sideload", "ADB Sideload"))
-        self.btn_pick_sl.setText("  " + tr("pc_pick_zip_package", "Pick .zip Package"))
+        self.btn_pick_sl.setText("  " + tr("pc_pick_zip_package", tr("ui_choose_sideload_zip", "Pick .zip Package")))
         self.lbl_quick_rec.setText(tr("ui_quick_recovery_actions", "Quick Recovery Actions"))
         quick_keys = ("ui_enter_sideload", "ui_reboot_recovery", "ui_reboot_system")
         quick_defs = ("Enter Sideload", "Reboot Recovery", "Reboot System")
         for b, k, d in zip(self.adb_quick_btns, quick_keys, quick_defs):
             b.setText(tr(k, d))
-        self.btn_start_sideload.setText(tr("pc_start_sideload", "Start ADB Sideload"))
+        self.btn_start_sideload.setText(tr("pc_start_sideload", tr("ui_adb_sideload", "Start ADB Sideload")))
 
         self.lbl_cmd_title.setText(tr("ui_command_runner", "Command Runner"))
-        self.btn_cmd_clear.setText(tr("pc_clear", "Clear"))
-        self.btn_cmd_run.setText(" " + tr("pc_run", "Run"))
+        self.btn_cmd_clear.setText(tr("ui_clear", "Clear"))
+        self.btn_cmd_run.setText(" " + tr("pc_run", tr("ui_run_command", "Run")))
         self.lbl_reboot_ctrl_title.setText(tr("ui_reboot_controls", "Reboot Controls"))
         reb_keys = ("ui_reboot_system", "ui_bootloader", "ui_fastbootd", "ui_recovery")
         reb_defs = ("Reboot System", "Bootloader", "Fastbootd", "Recovery")
@@ -4230,7 +4239,7 @@ class LeafFlasherMainWindow(QMainWindow):
         self.lbl_slot_ctrl_title.setText(tr("ui_set_active_slot", "Set Active Slot"))
         self.lbl_format_title.setText(tr("ui_format_data", "Format Data"))
         self.lbl_format_sub.setText(tr("ui_erases_all_files_apps_lock_data", "Erases all files, apps & lock data"))
-        self.btn_format_userdata.setText(tr("pc_format_userdata", "Format Userdata"))
+        self.btn_format_userdata.setText(tr("pc_format_userdata", tr("ui_format_data", "Format Userdata")))
 
         self._update_status_card(self.current_mode, self.current_info)
         self._refresh_wizard_ui()

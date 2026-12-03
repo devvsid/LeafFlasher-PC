@@ -10,6 +10,7 @@ tmp_ret = collect_all('libusb_package')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
 icon = ['assets/icon.ico'] if sys.platform == 'win32' else ['assets/icon.png']
+win_ver = 'installer/win_version_info.txt' if sys.platform == 'win32' else None
 
 
 a = Analysis(
@@ -47,4 +48,5 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=icon,
+    version=win_ver,
 )

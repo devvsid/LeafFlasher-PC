@@ -1,193 +1,143 @@
-<div align="center">
+<p align="center">
+  <img src="assets/banner.png" alt="Leaf Flasher PC Banner" />
+</p>
 
-<img src="assets/banner.png" width="760" alt="Leaf Flasher PC Banner" />
+<h1 align="center">Leaf Flasher PC</h1>
 
-# Leaf Flasher PC
+<p align="center">
+  <b>Flash Android ROMs, <code>payload.bin</code> OTAs, <code>.img</code> partitions, and ADB Sideload ZIPs from Windows or Linux PC.</b><br />
+  by <b>sid_imp</b> (<a href="https://github.com/devvsid">@devvsid</a> · <a href="https://t.me/sid_imp">Telegram</a>)
+</p>
 
-**Flash Android ROMs, `payload.bin` OTAs, `.img` partitions, and ADB Sideload ZIPs from Windows or Linux PC with bundled official Platform Tools.**
-
-by **sid_imp** ([GitHub `@devvsid`](https://github.com/devvsid) · [Telegram `@sid_imp`](https://t.me/sid_imp))
-
-<p>
+<p align="center">
   <a href="https://github.com/devvsid/LeafFlasher-PC/releases/latest">
     <img src="https://img.shields.io/github/v/release/devvsid/LeafFlasher-PC?style=for-the-badge&label=Release&logo=github&logoColor=white&color=10B981" alt="Latest Release" />
   </a>
   <a href="https://github.com/devvsid/LeafFlasher-PC/actions/workflows/release.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/devvsid/LeafFlasher-PC/release.yml?style=for-the-badge&label=Build&logo=githubactions&logoColor=white&color=22C55E" alt="GitHub Actions Build" />
+    <img src="https://img.shields.io/github/actions/workflow/status/devvsid/LeafFlasher-PC/release.yml?style=for-the-badge&label=CI%20Build&logo=githubactions&logoColor=white&color=22C55E" alt="GitHub Actions Build" />
   </a>
   <a href="https://github.com/devvsid/LeafFlasher">
-    <img src="https://img.shields.io/badge/Android%20Edition-LeafFlasher-3DDC84?style=for-the-badge&logo=android&logoColor=black" alt="Leaf Flasher for Android" />
+    <img src="https://img.shields.io/badge/Android%20App-LeafFlasher-3DDC84?style=for-the-badge&logo=android&logoColor=black" alt="Leaf Flasher for Android" />
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-Apache--2.0-0EA5E9?style=for-the-badge&logo=open-source-initiative&logoColor=white" alt="Apache-2.0 License" />
   </a>
-  <a href="https://t.me/sid_imp">
-    <img src="https://img.shields.io/badge/Telegram-%40sid__imp-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="Telegram" />
-  </a>
 </p>
 
-<p>
+<p align="center">
   <a href="#download">Download</a> •
+  <a href="#features">What It Can Do</a> •
   <a href="#screenshots">Screenshots</a> •
-  <a href="#tabs-overview">Overview</a> •
-  <a href="#features">Features</a> •
   <a href="#quick-guide">Quick Guide</a> •
   <a href="#build-from-source">Build</a> •
   <a href="#credits">Credits</a>
 </p>
 
-</div>
-
 ---
 
-**Leaf Flasher PC** brings the clean workflow of Leaf Flasher to **Windows** and **Linux** desktops. Built with PySide6 AMOLED UI, bundled Google `platform-tools` (`r34.0.5`), multi-threaded `payload.bin` unpacking, and **35 languages**, it handles full ROM flashes, Bootloader-to-FastbootD transitions, single-partition flashing, and ADB Sideload without requiring manual PATH setup or terminal scripts.
+**Leaf Flasher PC** brings the clean, guided Leaf Flasher experience to **Windows** and **Linux** computers. Everything you need (`adb`, `fastboot`, and multi-threaded `payload.bin` unpacking) is built right in — no manual command typing or environment PATH setup needed.
 
 ---
 
 ## Download
 
-Leaf Flasher is available across **Android**, **Windows PC**, and **Linux PC**:
+Choose your device platform:
 
-| Platform | Edition | Package / Link |
+| Platform | Edition | Download |
 | --- | --- | --- |
-| **Android** (Phone / USB OTG) | Leaf Flasher Android | [GitHub Releases](https://github.com/devvsid/LeafFlasher/releases/latest) · [Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.sid_imp.leaf%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fdevvsid%2FLeafFlasher%22%2C%22author%22%3A%22sid_imp%22%2C%22name%22%3A%22Leaf%20Flasher%22%7D) |
-| **Windows PC** (x64) | Leaf Flasher PC | [Setup Installer & Portable `.exe`](https://github.com/devvsid/LeafFlasher-PC/releases/latest) |
-| **Linux PC** (x86_64) | Leaf Flasher PC | [AppImage · `.deb` · `.rpm` · `.tar.gz`](https://github.com/devvsid/LeafFlasher-PC/releases/latest) |
+| **Android** (Phone / USB OTG) | Mobile App | [Android Releases](https://github.com/devvsid/LeafFlasher/releases/latest) |
+| **Windows PC** (64-bit) | Installer & Portable `.exe` | [Windows Releases](https://github.com/devvsid/LeafFlasher-PC/releases/latest) |
+| **Linux PC** (x86_64) | AppImage · `.deb` · `.rpm` · `.tar.gz` | [Linux Releases](https://github.com/devvsid/LeafFlasher-PC/releases/latest) |
 
-All Windows and Linux binaries are built and published automatically from source via [GitHub Actions](.github/workflows/release.yml).
+All releases are built directly from source by [GitHub Actions](.github/workflows/release.yml).
 
-### Windows Packages
-- **`LeafFlasher-PC-Setup-*-windows-x64.exe`**: Installs into `%LOCALAPPDATA%\Programs\LeafFlasher`, creates Desktop & Start Menu shortcuts, and adds clean Uninstall support.
-- **`LeafFlasher-PC-*-windows-x64.exe`**: Standalone single-file executable.
-
-### Linux Packages
-- **`.AppImage`**: `chmod +x LeafFlasher-PC-*-linux-x86_64.AppImage && ./LeafFlasher-PC-*-linux-x86_64.AppImage`
-- **Debian / Ubuntu (`.deb`)**: `sudo apt install ./LeafFlasher-PC-*-linux-amd64.deb`
-- **Fedora / RHEL (`.rpm`)**: `sudo dnf install ./LeafFlasher-PC-*-linux-x86_64.rpm`
-- **Portable Binary (`.tar.gz`)**: `tar -xzf LeafFlasher-PC-*-linux-x86_64.tar.gz && ./leafflasher`
-
----
-
-## Screenshots
-
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/screenshots/flasher.png" alt="Flasher Wizard & Live Progress" />
-      <br />
-      <sub><b>Flasher Tab</b> — Guided 4-Step Wizard &amp; Live Transfer Progress</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/screenshots/partition.png" alt="Partition Flasher & OTA Extractor" />
-      <br />
-      <sub><b>Partition Tab</b> — Single .img Flash &amp; Multi-Image OTA Extractor</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/screenshots/sideload.png" alt="ADB Sideload" />
-      <br />
-      <sub><b>Sideload Tab</b> — Recovery ADB Sideload &amp; Quick Recovery Controls</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/screenshots/tools.png" alt="Command Runner & Utilities" />
-      <br />
-      <sub><b>Tools Tab</b> — Interactive Fastboot/ADB Command Runner &amp; Slot Controls</sub>
-    </td>
-  </tr>
-</table>
-
----
-
-## Tabs Overview
-
-1. **Flasher**
-   - Pick any ROM `.zip`, standalone `payload.bin`, or extracted images folder.
-   - Multi-worker `payload.bin` unpacking (`RAW`, `XZ`, `BZ2`, `ZSTD`, `ZERO`, `DISCARD`, `REPLACE`) with per-worker bars and SHA-256 verification.
-   - Guided 4-step choices (**Boot & Restart**, **Erase Data / Wipe**, **Extra Rooted Images**, **dm-verity** flags) and a final **Summary** confirmation view.
-   - Live file byte bar + sequence progress bar with MB/s speed, **Pause / Resume**, **Cancel**, and an **optional post-flash storage cleanup prompt** so temporary unpacked files are only deleted if you allow it.
-2. **Partition**
-   - Flash individual `.img` files (`boot`, `init_boot`, `vendor_boot`, `recovery`, `dtbo`, `vbmeta`, or custom partition target) or selectively extract images out of massive OTA ZIPs for KernelSU / Magisk patching.
-3. **Sideload**
-   - Flash recovery `.zip` packages over **ADB Sideload** with quick buttons (**Enter Sideload**, **Reboot Recovery**, **Reboot System**).
-4. **Tools**
-   - Interactive **Command Runner** supporting `fastboot` / `adb` commands with `.img` / `.zip` file attachment, **Reboot Controls**, **Set Active Slot**, and guarded **Format Data**.
+- **Windows Setup note:** Click **More info → Run anyway** if Microsoft Defender SmartScreen shows an "Unknown publisher" notice (open-source releases are not commercially code-signed).
+- **Linux quick run:** Make the AppImage executable (`chmod +x LeafFlasher-PC-*.AppImage && ./LeafFlasher-PC-*.AppImage`) or install via `.deb` (`sudo apt install ./LeafFlasher-PC-*.deb`) / `.rpm` (`sudo dnf install ./LeafFlasher-PC-*.rpm`).
 
 ---
 
 ## Features
 
-- **Cross-Platform Desktop (Windows & Linux)**: Same clean interface and bundled Google Platform Tools (`r34.0.5`) across both OSes.
-- **35 Languages Supported**: Switch languages live anytime from the sidebar header globe button (`🌐`) with persistent preference and RTL layout support.
-- **Ask-Before-Clean Storage Prompt**: Automatically offers to free disk space by removing temporary `unpacked_*` files only after flashing succeeds and only with your explicit confirmation.
-- **Automatic Bootloader ↔ FastbootD Transition & Hang Protection**: Aborts `< waiting for any device >` cleanly on USB disconnects and restores live detection immediately.
-- **Single-Line `Leaves Log` & 100% Offline**: Zero telemetry, no ads, Apache-2.0 open source.
+Everything you can do with **Leaf Flasher PC**:
+
+- **Flash Full ROM Packages:** Install Fastboot ROM `.zip` archives, A/B OTA `payload.bin` files, or extracted ROM folders with a simple 4-step guide (choose **Slot A / B**, **Clean Wipe** or **Dirty Update**, optional **extra rooted `.img` files**, and **dm-verity disable** for port ROMs / GSIs).
+- **Flash Individual Partitions (`.img`):** Flash custom recoveries (`TWRP` / `OrangeFox`), custom kernels, Magisk / KernelSU patched `boot.img` or `init_boot.img`, `dtbo.img`, or `vbmeta.img` with automatic partition name detection.
+- **Extract Images from ROM ZIPs:** Pull out only `boot.img`, `init_boot.img`, `vendor_boot.img`, or `dtbo.img` straight from multi-GB OTA ZIPs into your Downloads folder for root patching — without unpacking the whole ROM.
+- **ADB Sideload in Recovery:** Flash recovery `.zip` packages (GApps, Magisk, OTA updates) cleanly in Recovery mode with live percentage progress.
+- **Built-in Reboot & Fastboot Tools:** One-click reboot into **System**, **Bootloader**, **FastbootD**, or **Recovery**, switch active A/B slots, **Format Data**, or run custom `fastboot`/`adb` commands with easy `.img`/`.zip` file attach.
+- **Pause, Resume, Cancel & Disconnect Safety:** Pause or cancel mid-flash anytime, handle automatic Bootloader → FastbootD mode transitions, and recover cleanly if a USB cable unplugs.
+- **35 Languages & Optional Storage Cleanup:** Switch the entire UI live across **35 languages** (`🌐`), and choose after flashing completes whether to delete temporary unpacked files to free up PC disk space.
+
+---
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/flasher.png" alt="Flasher Wizard & Live Progress" /><br />
+  <b>Flasher</b> — Guided 4-step ROM setup &amp; live flashing progress
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/partition.png" alt="Partition Flasher & OTA Extractor" /><br />
+  <b>Partition</b> — Flash single <code>.img</code> files or pull root images out of ROM ZIPs
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/sideload.png" alt="ADB Sideload" /><br />
+  <b>Sideload</b> — Install recovery ZIPs over ADB Sideload
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/tools.png" alt="Tools & Command Runner" /><br />
+  <b>Tools</b> — Command Runner, Reboot Controls, Active Slot switcher &amp; Format Data
+</p>
 
 ---
 
 ## Quick Guide
 
-- **Windows PC:** Install **Google USB Driver** (or OEM Fastboot/ADB drivers), connect your phone in Fastboot / Recovery Sideload, launch **Leaf Flasher**, and pick your ROM or task.
-- **Linux PC:** Ensure `udev` rules grant USB access to Android devices (`plugdev` / `android-sdk-platform-tools-common`), launch the AppImage / package, and connect your phone.
-- **Android (No PC):** Install [**Leaf Flasher for Android**](https://github.com/devvsid/LeafFlasher/releases/latest) and flash phone-to-phone over USB OTG.
+1. **Install USB Drivers (Windows):** Make sure Google USB / Fastboot drivers are installed so Windows detects your phone in Bootloader, FastbootD, and Recovery modes. *(On Linux, ensure USB `udev` rules allow Android access.)*
+2. **Connect Your Phone:** Boot into **Fastboot / Bootloader** (unlocked bootloader required) or **Recovery → Apply from ADB**, plug in your USB cable, and launch **Leaf Flasher**.
+3. **Start Your Task:** Pick **Flasher** (full ROM), **Partition** (one `.img` or extract from ZIP), **Sideload** (recovery `.zip`), or **Tools**.
 
-> **Important:** Make sure your bootloader is unlocked before flashing custom ROMs or unsigned images, and never unplug the USB cable mid-write.
+> **Reminder:** Always double-check that the ROM or `.img` matches your exact phone model, and do not unplug the USB cable while partitions are writing.
 
 ---
 
 ## Build from Source
 
-Requires **Python 3.12+** (Windows or Linux).
+Requires **Python 3.12+** (Windows or Linux):
 
 ```bash
-# 1. Clone the repository
 git clone https://github.com/devvsid/LeafFlasher-PC.git
 cd LeafFlasher-PC
 
-# 2. Install Python dependencies
 pip install -r requirements.txt
-
-# 3. Download Google Platform Tools r34.0.5 for your OS
 python scripts/download_platform_tools.py
-
-# 4. Run from source
 python main.py
 ```
 
-### Build Executable & Packages
+Package standalone executable:
 
 ```bash
-# Build single-file executable (Windows or Linux)
 python -m PyInstaller --noconfirm LeafFlasher.spec
 ```
 
-On Windows, optionally wrap `dist\LeafFlasher.exe` with the setup installer:
-
-```powershell
-C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe `
-  /nologo /optimize /target:winexe /win32icon:assets\icon.ico `
-  /out:dist\LeafFlasherSetup.exe `
-  /resource:dist\LeafFlasher.exe,LeafFlasher.exe `
-  /resource:assets\icon.ico,icon.ico `
-  /r:System.Drawing.dll /r:System.Windows.Forms.dll `
-  installer\LeafFlasherSetup.cs
-```
+*(On Windows, compile the setup wrapper around `dist\LeafFlasher.exe` using `csc.exe` on `installer\LeafFlasherSetup.cs`.)*
 
 ---
 
 ## Credits
 
-- **[Android SDK Platform-Tools (`r34.0.5`) & AOSP `update_engine` / `libsparse`](https://developer.android.com/tools/releases/platform-tools)** (`Apache-2.0`)
-- **[Leaf Flasher (Android)](https://github.com/devvsid/LeafFlasher)** (`Apache-2.0`) by `sid_imp` — Original Android architecture, workflow, UI, and 35-language localizations
-- **[samakshkambxj](https://github.com/samakshkambxj)** — Linux platform support & packaging contribution
-- **[otaripper](https://github.com/syedinsaf/otaripper)** (`syedinsaf`) & **[payload_dumper](https://github.com/vm03/payload_dumper)** (`vm03`) — OTA `payload.bin` unpacking references
-- **[nothing_flasher](https://github.com/spike0en/nothing_flasher)** (`spike0en`) — FastbootD logical-partition sequence reference
-- **[PySide6](https://www.qt.io/qt-for-python)** (`LGPL-3.0`), **[PyUSB](https://github.com/pyusb/pyusb)** (`BSD-3-Clause`), **[libusb](https://libusb.info/)** (`LGPL-2.1`), **[zstandard](https://github.com/indygreg/python-zstandard)** (`BSD-3-Clause`), **[protobuf](https://protobuf.dev/)** (`BSD-3-Clause`), **[cryptography](https://cryptography.io/)** (`Apache-2.0`/`BSD-3-Clause`), **[Pillow](https://python-pillow.org/)** (`HPND`), and **[Nunito](https://fonts.google.com/specimen/Nunito)** (`SIL OFL 1.1`).
+- **[Leaf Flasher (Android)](https://github.com/devvsid/LeafFlasher)** (`Apache-2.0`) by `sid_imp` — Original Android USB OTG architecture, workflow, UI, and 35-language localizations
+- **[Android SDK Platform-Tools & AOSP `libsparse` / `update_engine`](https://developer.android.com/tools/releases/platform-tools)** (`Apache-2.0`)
+- **[samakshkambxj](https://github.com/samakshkambxj)** — Linux platform support & packaging
+- **[otaripper](https://github.com/syedinsaf/otaripper)** (`syedinsaf`) & **[payload_dumper](https://github.com/vm03/payload_dumper)** (`vm03`) — OTA `payload.bin` extraction references
+- **[nothing_flasher](https://github.com/spike0en/nothing_flasher)** (`spike0en`) — FastbootD logical-partition flashing references
+- **[PySide6](https://www.qt.io/qt-for-python)** (`LGPL-3.0`), **[PyUSB](https://github.com/pyusb/pyusb)** (`BSD-3-Clause`), **[libusb](https://libusb.info/)** (`LGPL-2.1`), **[zstandard](https://github.com/indygreg/python-zstandard)** (`BSD-3-Clause`), **[protobuf](https://protobuf.dev/)** (`BSD-3-Clause`), **[cryptography](https://cryptography.io/)** (`Apache-2.0`/`BSD-3-Clause`), **[Pillow](https://python-pillow.org/)** (`HPND`), and **[Nunito](https://fonts.google.com/specimen/Nunito)** (`SIL OFL 1.1`)
 
 ---
 
 ## License
 
-Copyright © 2026 **sid_imp**
-
-Licensed under the **Apache License, Version 2.0**. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
+Copyright © 2026 **sid_imp** — Licensed under the [**Apache License, Version 2.0**](LICENSE) (see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE)).

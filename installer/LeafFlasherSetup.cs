@@ -8,13 +8,21 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: AssemblyTitle("Leaf Flasher PC Setup")]
+[assembly: AssemblyDescription("Windows Setup Installer for Leaf Flasher PC")]
+[assembly: AssemblyCompany("sid_imp")]
+[assembly: AssemblyProduct("Leaf Flasher PC")]
+[assembly: AssemblyCopyright("Copyright (C) 2026 sid_imp")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
+
 namespace LeafFlasherSetup
 {
     internal static class Program
     {
         private const string AppName = "Leaf Flasher";
         private const string AppPublisher = "sid_imp";
-        private const string AppVersion = "1.1.0";
+        private const string AppVersion = "1.2.0";
         private const string ExeName = "LeafFlasher.exe";
         private const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\LeafFlasher";
 
