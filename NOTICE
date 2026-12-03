@@ -6,6 +6,8 @@ This product includes software and inspiration from the following open-source pr
 - Leaf Flasher (Android) by sid_imp
   https://github.com/devvsid/LeafFlasher (Apache-2.0)
 
+- Linux platform & packaging contributions by samakshkambxj (PR #1)
+
 - Android SDK Platform-Tools (fastboot, adb, WinUSB DLLs - r34.0.5) & AOSP update_engine / libsparse
   Copyright (C) The Android Open Source Project (Apache-2.0)
   https://developer.android.com/tools/releases/platform-tools
