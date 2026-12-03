@@ -311,7 +311,7 @@ jobs:
             echo "| **Linux PC** (Debian / Ubuntu) | [Download .deb](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/LeafFlasher-PC-${VERSION}-linux-amd64.deb) |"
             echo "| **Linux PC** (Fedora / RHEL) | [Download .rpm](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/LeafFlasher-PC-${VERSION}-linux-x86_64.rpm) |"
             echo "| **Linux PC** (Portable Binary) | [Download .tar.gz](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/LeafFlasher-PC-${VERSION}-linux-x86_64.tar.gz) |"
-            echo '| **Android** (Phone-to-Phone USB OTG) | [Download APK](https://github.com/devvsid/LeafFlasher/releases/latest) |'
+            echo '| **Android** (Phone-to-Phone USB OTG) | [Go to Leaf Flasher Android Repo](https://github.com/devvsid/LeafFlasher) |'
             echo ''
             echo '<div align="center">'
             echo ''
