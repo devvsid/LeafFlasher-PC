@@ -294,10 +294,10 @@ jobs:
           fi
           if [ -z "${TAG_NOTES}" ]; then
             TAG_NOTES=$(printf '%s\n' \
-              '- Fixed live 35-language UI switching and persistence across restarts' \
-              '- Added Windows AssemblyInfo / file version metadata and expanded localization coverage' \
-              '- Optional post-flash PC storage cleanup prompt for unpacked ROM work folders' \
-              '- Improved multi-platform README guides and responsive screenshots')
+              '- Synced all colors, Boot icons, and Summary cards with Leaf Flasher Android' \
+              '- Fixed all (i) info menus and Quick Guide (?) to translate across all 35 languages' \
+              '- Fixed hangs when no device is connected during Partition flash, Sideload, or Tools execution' \
+              '- Added Cancel buttons to Partition Flash, ADB Sideload, and Command Runner')
           fi
 
           {

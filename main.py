@@ -81,10 +81,12 @@ from payload_dumper import (
     inspect_rom_archive,
 )
 from pt_bridge import (
+    adb_has_device,
     adb_sideload_zip,
     detect_connected_device,
     fastboot_flash_file,
     fastboot_getvars,
+    fastboot_has_device,
     run_tool,
 )
 from usb_transport import (
@@ -176,10 +178,10 @@ ONEUI_STYLESHEET = """
 }
 QMainWindow, QDialog {
     background-color: #020504;
-    color: #F2F7F4;
+    color: #F3F8F5;
 }
 QWidget {
-    color: #F2F7F4;
+    color: #F3F8F5;
     background-color: transparent;
     font-family: "Nunito ExtraLight SemiBold", "Nunito ExtraLight", "Nunito", sans-serif;
 }
@@ -421,7 +423,7 @@ QLineEdit:focus {
     border-color: #1ED484;
 }
 QProgressBar {
-    background-color: #1B2520;
+    background-color: #223129;
     border: none;
     border-radius: 7px;
     height: 12px;
@@ -437,9 +439,9 @@ QProgressBar[failed="true"]::chunk {
     border-radius: 7px;
 }
 QPlainTextEdit#LogConsole {
-    background-color: #060B09;
-    color: #A7F3D0;
-    border: 1px solid #1B2A23;
+    background-color: #090F0C;
+    color: #7CE8B7;
+    border: 1px solid #222F28;
     border-radius: 18px;
     font-family: "Cascadia Mono", "Consolas", monospace;
     font-size: 12px;
@@ -658,9 +660,9 @@ class PillProgressBar(QWidget):
         self._value = 0.0
         self._target = 0.0
         self._failed = False
-        self._fill_color = QColor(fill_color)
+        self._fill_color = QColor("#1ED484") if fill_color == "#1ED484" else QColor(fill_color)
         self._failed_color = QColor("#EF4444")
-        self._track_color = QColor("#1B2520")
+        self._track_color = QColor("#223129")
         self.setFixedHeight(height_px)
         self._anim = QPropertyAnimation(self, b"displayValue", self)
         self._anim.setDuration(110)
@@ -806,14 +808,14 @@ def _lerp_color(c1: QColor, c2: QColor, t: float) -> QColor:
 class OneUiBubbleFrame(QFrame):
     """Anti-aliased rounded container with 1px inset so corners never clip on Windows DPI."""
     _PALETTES = {
-        "OneUiCard": (QColor(19, 27, 23, 240), QColor(255, 255, 255, 22), 24.0),
-        "OneUiCardAlt": (QColor("#16201B"), QColor(255, 255, 255, 26), 24.0),
-        "InnerTile": (QColor("#18221D"), QColor(255, 255, 255, 20), 18.0),
-        "StatusCardGreen": (QColor("#123022"), QColor(30, 212, 132, 110), 22.0),
-        "StatusCardCyan": (QColor("#0F2736"), QColor(56, 189, 248, 110), 22.0),
-        "StatusCardAmber": (QColor("#291E0B"), QColor(245, 158, 11, 110), 22.0),
-        "StatusCardRed": (QColor("#1B1115"), QColor(239, 68, 68, 80), 22.0),
-        "DangerCard": (QColor("#1E1014"), QColor("#4A1E28"), 24.0),
+        "OneUiCard": (QColor("#131B17"), QColor(255, 255, 255, 20), 28.0),
+        "OneUiCardAlt": (QColor("#16201B"), QColor(255, 255, 255, 22), 28.0),
+        "InnerTile": (QColor("#1B2520"), QColor(255, 255, 255, 20), 20.0),
+        "StatusCardGreen": (QColor("#123022"), QColor(30, 212, 132, 82), 24.0),
+        "StatusCardCyan": (QColor("#102530"), QColor(56, 189, 248, 77), 24.0),
+        "StatusCardAmber": (QColor("#281D0D"), QColor(245, 158, 11, 95), 24.0),
+        "StatusCardRed": (QColor("#211313"), QColor(239, 68, 68, 102), 24.0),
+        "DangerCard": (QColor("#211313"), QColor(239, 68, 68, 102), 28.0),
         "BannerOk": (QColor(30, 212, 132, 38), QColor(30, 212, 132, 125), 18.0),
         "BannerErr": (QColor(239, 68, 68, 42), QColor(239, 68, 68, 125), 18.0),
     }
@@ -1181,26 +1183,26 @@ class OneUiRichChoiceCard(QFrame):
 
     def setSelected(self, selected: bool):
         self._selected = selected
-        title_col = "#FCA5A5" if self._accent.upper() == "#EF4444" else (
-            "#FCD34D" if self._accent.upper() == "#F59E0B" else self._accent
+        title_col = "#EF4444" if self._accent.upper() == "#EF4444" else (
+            "#F59E0B" if self._accent.upper() == "#F59E0B" else self._accent
         )
         badge_sel_bg = {
-            "#EF4444": "#421B24",
-            "#F59E0B": "#423010",
-            "#38BDF8": "#173749",
-        }.get(self._accent.upper(), "#1B4431")
+            "#EF4444": "#351919",
+            "#F59E0B": "#281D0D",
+            "#38BDF8": "#102530",
+        }.get(self._accent.upper(), "#123022")
         if selected:
             self._badge.setStyleSheet(f"background-color: {badge_sel_bg}; border-radius: {self._b_sz // 2}px; border: none;")
             self._badge.setPixmap(svg_icon(self._icon_name, title_col, self._ic_sz).pixmap(self._ic_sz, self._ic_sz))
             self._title_lbl.setStyleSheet(f"color: {title_col}; font-size: 13px; font-weight: 800; background: transparent; border: none;")
             if self._sub_lbl is not None:
-                self._sub_lbl.setStyleSheet("color: #D2E3DA; font-size: 11px; font-weight: 600; background: transparent; border: none;")
+                self._sub_lbl.setStyleSheet("color: #B3DFC9; font-size: 11px; font-weight: 600; background: transparent; border: none;")
         else:
             self._badge.setStyleSheet(f"background-color: {self._badge_bg}; border-radius: {self._b_sz // 2}px; border: none;")
             self._badge.setPixmap(svg_icon(self._icon_name, self._accent, self._ic_sz).pixmap(self._ic_sz, self._ic_sz))
             self._title_lbl.setStyleSheet("color: #F3F8F5; font-size: 13px; font-weight: 800; background: transparent; border: none;")
             if self._sub_lbl is not None:
-                self._sub_lbl.setStyleSheet("color: #B4CDC0; font-size: 11px; font-weight: 600; background: transparent; border: none;")
+                self._sub_lbl.setStyleSheet("color: #A5C2B3; font-size: 11px; font-weight: 600; background: transparent; border: none;")
         self.update()
 
     def paintEvent(self, event):
@@ -1210,12 +1212,15 @@ class OneUiRichChoiceCard(QFrame):
         acc = QColor(self._accent)
         ht = self._hover_t if self.isEnabled() else 0.0
         if self._selected:
-            bg = _lerp_color(QColor(self._badge_bg), QColor(self._badge_bg).lighter(118), ht)
+            sel_surface = QColor("#211313") if self._accent.upper() == "#EF4444" else (
+                QColor("#281D0D") if self._accent.upper() == "#F59E0B" else QColor(self._badge_bg)
+            )
+            bg = _lerp_color(sel_surface, sel_surface.lighter(114), ht)
             bd = acc
-            bw = 1.85
+            bw = 1.65
         else:
-            bg = _lerp_color(QColor("#1A241F"), QColor("#212F28"), ht)
-            bd = _lerp_color(QColor(255, 255, 255, 22), acc, ht)
+            bg = _lerp_color(QColor("#1B2520"), QColor("#222F28"), ht)
+            bd = _lerp_color(QColor(255, 255, 255, 20), acc, ht)
             bw = 1.0 + 0.55 * ht
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
@@ -1253,6 +1258,11 @@ SVG_PATHS = {
     "note_add": "M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 14h-3v3h-2v-3H8v-2h3v-3h2v3h3v2zm-3-7V3.5L18.5 9H13z",
     "factcheck": "M20 3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-9 14H5v-2h6v2zm0-4H5v-2h6v2zm0-4H5V7h6v2zm4.82 6L12 12.16l1.41-1.41 2.41 2.42 4.24-4.24 1.41 1.41L15.82 15z",
     "delete_sweep": "M15 16h4v2h-4zm0-8h7v2h-7zm0 4h6v2h-6zM3 18c0 1.1.9 2 2 2h6c1.1 0 2-.9 2-2V8H3v10zM14 5h-3l-1-1H6L5 5H2v2h12z",
+    "tune": "M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z",
+    "power": "M13 3h-2v10h2V3zm4.83 2.17l-1.42 1.42C17.99 7.86 19 9.81 19 12c0 3.87-3.13 7-7 7s-7-3.13-7-7c0-2.19 1.01-4.14 2.58-5.42L6.17 5.17C4.23 6.82 3 9.26 3 12c0 4.97 4.03 9 9 9s9-4.03 9-9c0-2.74-1.23-5.18-3.17-6.83z",
+    "phone": "M17 1.01L7 1c-1.1 0-1.99.9-1.99 2v18c0 1.1.89 2 1.99 2h10c1.1 0 2-.9 2-2V3c0-1.1-.9-1.99-2-1.99zM17 19H7V5h10v14z",
+    "pause_circle": "M9 16h2V8H9v8zm3-14C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm1-4h2V8h-2v8z",
+    "verified_user": "M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16l-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z",
     "globe": "M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zm6.93 6h-2.95a15.65 15.65 0 0 0-1.38-3.56A8.03 8.03 0 0 1 18.92 8zM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96zM4.26 14C4.1 13.36 4 12.69 4 12s.1-1.36.26-2h3.38c-.08.66-.14 1.32-.14 2s.06 1.34.14 2H4.26zm.82 2h2.95c.32 1.25.78 2.45 1.38 3.56A7.987 7.987 0 0 1 5.08 16zm2.95-8H5.08a7.987 7.987 0 0 1 4.33-3.56A15.65 15.65 0 0 0 8.03 8zM12 19.96c-.83-1.2-1.48-2.53-1.91-3.96h3.82c-.43 1.43-1.08 2.76-1.91 3.96zM14.34 14H9.66c-.09-.66-.16-1.32-.16-2s.07-1.35.16-2h4.68c.09.65.16 1.32.16 2s-.07 1.34-.16 2zm.25 5.56c.6-1.11 1.06-2.31 1.38-3.56h2.95a8.03 8.03 0 0 1-4.33 3.56zM16.36 14c.08-.66.14-1.32.14-2s-.06-1.34-.14-2h3.38c.16.64.26 1.31.26 2s-.1 1.36-.26 2h-3.38z",
 }
 
@@ -1892,25 +1902,25 @@ class LeafFlasherMainWindow(QMainWindow):
                 self.move(avail.topLeft())
 
     def paintEvent(self, event):
-        # 135-degree Green-to-Blue AMOLED gradient matching Android Leaf Flasher
+        # Multi-stop AMOLED gradient matching Android Leaf Flasher Color.kt
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         w, h = self.width(), self.height()
 
-        diag = QLinearGradient(0, 0, w, h)
-        diag.setColorAt(0.0, QColor("#0A2419"))   # Top-left emerald green
-        diag.setColorAt(0.38, QColor("#04110B"))
-        diag.setColorAt(0.68, QColor("#020504"))  # Deep AMOLED center
-        diag.setColorAt(1.0, QColor("#061722"))   # Bottom-right deep blue
+        diag = QLinearGradient(0, 0, w * 0.25, h)
+        diag.setColorAt(0.0, QColor("#0A2218"))   # OneUiBgTop
+        diag.setColorAt(0.26, QColor("#04110B"))  # OneUiBgUpperMid
+        diag.setColorAt(0.62, QColor("#020504"))  # OneUiBgMid
+        diag.setColorAt(1.0, QColor("#051114"))   # OneUiBgBottom
         p.fillRect(0, 0, w, h, QBrush(diag))
 
-        top_glow = QRadialGradient(QPointF(w * 0.12, h * 0.06), max(w, h) * 0.55)
-        top_glow.setColorAt(0.0, QColor(30, 212, 132, 36))
+        top_glow = QRadialGradient(QPointF(w * 0.14, h * 0.08), max(w, h) * 0.55)
+        top_glow.setColorAt(0.0, QColor(30, 212, 132, 34))   # OneUiTopGlow
         top_glow.setColorAt(1.0, QColor(30, 212, 132, 0))
         p.fillRect(0, 0, w, h, QBrush(top_glow))
 
         bot_glow = QRadialGradient(QPointF(w * 0.88, h * 0.92), max(w, h) * 0.55)
-        bot_glow.setColorAt(0.0, QColor(56, 189, 248, 30))
+        bot_glow.setColorAt(0.0, QColor(56, 189, 248, 22))   # OneUiBottomGlow
         bot_glow.setColorAt(1.0, QColor(56, 189, 248, 0))
         p.fillRect(0, 0, w, h, QBrush(bot_glow))
 
@@ -2332,13 +2342,13 @@ class LeafFlasherMainWindow(QMainWindow):
         slot_row = QHBoxLayout()
         slot_row.setSpacing(10)
         self.btn_wiz_slot_a = OneUiRichChoiceCard(
-            "bolt", "Slot A", "Flash onto active A partitions", tag="Recommended"
+            "tune", "Slot A", "Flash onto active A partitions", tag="Recommended", accent_hex="#1ED484", badge_bg_hex="#123022"
         )
         self.btn_wiz_slot_b = OneUiRichChoiceCard(
-            "layers", "Slot B", "Flash onto standby B partitions", tag="Secondary"
+            "layers", "Slot B", "Flash onto standby B partitions", tag="Secondary", accent_hex="#7CE8B7", badge_bg_hex="#123022"
         )
         self.btn_wiz_slot_ab = OneUiRichChoiceCard(
-            "swap", "A + B", "Mirror critical images on both", tag="Dual Slot"
+            "swap", "A + B", "Mirror critical images on both", tag="Dual Slot", accent_hex="#38BDF8", badge_bg_hex="#102530"
         )
         for mode, card_btn in (("a", self.btn_wiz_slot_a), ("b", self.btn_wiz_slot_b), ("ab", self.btn_wiz_slot_ab)):
             card_btn.clicked.connect(lambda m=mode: self._set_plan_slot(m))
@@ -2351,13 +2361,13 @@ class LeafFlasherMainWindow(QMainWindow):
         reb_row = QHBoxLayout()
         reb_row.setSpacing(10)
         self.btn_reb_sys = OneUiRichChoiceCard(
-            "reboot", "Restart Phone", "Boot straight into Android", tag="Auto"
+            "power", "Restart Phone", "Boot straight into Android", tag="Recommended", accent_hex="#1ED484", badge_bg_hex="#123022"
         )
         self.btn_reb_bl = OneUiRichChoiceCard(
-            "terminal", "Bootloader", "Reboot back into fastboot", tag="Inspect"
+            "phone", "Bootloader", "Reboot back into fastboot", tag="Manual", accent_hex="#38BDF8", badge_bg_hex="#102530"
         )
         self.btn_reb_stay = OneUiRichChoiceCard(
-            "save", "Stay Here", "Keep device in current mode", tag="Manual"
+            "pause_circle", "Stay Here", "Keep device in current mode", tag="Wait", accent_hex="#F59E0B", badge_bg_hex="#281D0D"
         )
         for rmode, card_btn in (("system", self.btn_reb_sys), ("bootloader", self.btn_reb_bl), ("stay", self.btn_reb_stay)):
             card_btn.clicked.connect(lambda m=rmode: self._set_plan_reboot(m))
@@ -2454,12 +2464,12 @@ class LeafFlasherMainWindow(QMainWindow):
         vrow = QHBoxLayout()
         vrow.setSpacing(12)
         self.btn_verity_yes = OneUiRichChoiceCard(
-            "warning", "Yes • Disable Verity",
+            "verified_user", "Yes • Disable Verity",
             "Adds --disable-verity --disable-verification on vbmeta partitions",
-            tag="Port / GSI", accent_hex="#F59E0B", badge_bg_hex="#291E0B",
+            tag="Port / GSI", accent_hex="#F59E0B", badge_bg_hex="#281D0D",
         )
         self.btn_verity_no = OneUiRichChoiceCard(
-            "shield", "Keep Default Security",
+            "verified_user", "Keep Default Security",
             "Keeps standard Android Verified Boot checks enabled",
             tag="Official ROM", accent_hex="#1ED484", badge_bg_hex="#123022",
         )
@@ -2484,10 +2494,10 @@ class LeafFlasherMainWindow(QMainWindow):
         s4g.setSpacing(8)
         self.sum_btns: List[OneUiRichChoiceCard] = []
         sum_specs = [
-            ("bolt", "Boot & Restart", "#1ED484", "#123022"),
-            ("delete_sweep", "Erase Data", "#EF4444", "#281217"),
-            ("note_add", "Extra Files", "#38BDF8", "#112430"),
-            ("shield", "dm-verity", "#F59E0B", "#291E0B"),
+            ("tune", "Boot & Restart", "#7CE8B7", "#123022"),
+            ("delete_sweep", "Erase Data", "#1ED484", "#123022"),
+            ("note_add", "Extra Files", "#7CE8B7", "#131B17"),
+            ("verified_user", "dm-verity", "#1ED484", "#123022"),
         ]
         for idx, (s_ic, s_title, s_acc, s_bg) in enumerate(sum_specs):
             sb = OneUiRichChoiceCard(s_ic, s_title, "Tap to edit", tag="EDIT", accent_hex=s_acc, badge_bg_hex=s_bg, compact=True)
@@ -2566,9 +2576,10 @@ class LeafFlasherMainWindow(QMainWindow):
         h1.addWidget(self.lbl_single_title)
         h1.addStretch(1)
         h1.addWidget(make_info_btn("Flash One File (.img)", lambda anchor: show_info_popup(
-            self, "Flash One File (.img)",
-            "Installs just one .img file—like boot.img for root or recovery.img—without touching the rest of your phone.",
-            "The app reads the filename to guess the right place. Click Change to pick another.",
+            self,
+            tr("fg_flash_one_file_img", "Flash One File (.img)"),
+            tr("fg_installs_just_one_img_file_like_boot_img_f", "Installs just one .img file—like boot.img for root or recovery.img—without touching the rest of your phone."),
+            tr("fg_the_app_reads_the_filename_to_guess_the_ri", "The app reads the filename to guess the right place. Click Change to pick another."),
             anchor=anchor
         )))
         l1.addLayout(h1)
@@ -2609,10 +2620,18 @@ class LeafFlasherMainWindow(QMainWindow):
         sp_lay.addWidget(self.pbar_single)
         l1.addWidget(self.single_prog_wrap)
 
+        single_act_row = QHBoxLayout()
+        single_act_row.setSpacing(10)
         self.btn_flash_single = GlowButton("Flash Partition")
         self.btn_flash_single.setObjectName("PillPrimary")
         self.btn_flash_single.clicked.connect(self._start_single_flash)
-        l1.addWidget(self.btn_flash_single)
+        self.btn_cancel_single = GlowButton("Cancel", glow_color="#EF4444")
+        self.btn_cancel_single.setObjectName("PillDanger")
+        self.btn_cancel_single.setVisible(False)
+        self.btn_cancel_single.clicked.connect(self._cancel_active_task)
+        single_act_row.addWidget(self.btn_flash_single, 1)
+        single_act_row.addWidget(self.btn_cancel_single)
+        l1.addLayout(single_act_row)
         lay.addWidget(c1)
 
         c2 = OneUiBubbleFrame("OneUiCard")
@@ -2626,9 +2645,10 @@ class LeafFlasherMainWindow(QMainWindow):
         h2.addWidget(self.lbl_extract_title)
         h2.addStretch(1)
         h2.addWidget(make_info_btn("Extract 1 or More .img from ZIP", lambda anchor: show_info_popup(
-            self, "Extract 1 or More .img from ZIP",
-            "Reads a ROM .zip (payload.bin or Fastboot) and pulls out only the .img files you check straight into Downloads/LeafFlasher.",
-            "Tap boot / init_boot inside the picker to grab root images in one click.",
+            self,
+            tr("fg_extract_1_or_more_img_from_zip", "Extract 1 or More .img from ZIP"),
+            tr("fg_reads_a_rom_zip_both_a_b_payload_bin_and_f", "Reads a ROM .zip (payload.bin or Fastboot) and pulls out only the .img files you check straight into Downloads/LeafFlasher."),
+            tr("fg_tap_the_boot_init_boot_quick_button_inside", "Tap boot / init_boot inside the picker to grab root images in one click."),
             anchor=anchor
         )))
         l2.addLayout(h2)
@@ -2669,9 +2689,10 @@ class LeafFlasherMainWindow(QMainWindow):
         h1.addWidget(self.lbl_sideload_title)
         h1.addStretch(1)
         h1.addWidget(make_info_btn("ADB Sideload", lambda anchor: show_info_popup(
-            self, "ADB Sideload (Recovery ZIP)",
-            "Sends a .zip add-on (like GApps, Magisk, or an OTA update) straight into your phone's Recovery.",
-            "On the phone, enter Recovery -> Apply update -> Apply from ADB before tapping Start.",
+            self,
+            tr("fg_adb_sideload_recovery_zip", "ADB Sideload (Recovery ZIP)"),
+            tr("fg_sends_a_zip_add_on_like_gapps_magisk_or_an", "Sends a .zip add-on (like GApps, Magisk, or an OTA update) straight into your phone's Recovery."),
+            tr("fg_on_the_phone_enter_recovery_apply_update_a", "On the phone, enter Recovery -> Apply update -> Apply from ADB before clicking Start."),
             anchor=anchor
         )))
         l1.addLayout(h1)
@@ -2713,10 +2734,18 @@ class LeafFlasherMainWindow(QMainWindow):
         slp_lay.addWidget(self.pbar_sideload)
         l1.addWidget(self.sl_prog_wrap)
 
+        sl_act_row = QHBoxLayout()
+        sl_act_row.setSpacing(10)
         self.btn_start_sideload = GlowButton("Start ADB Sideload", glow_color="#38BDF8")
         self.btn_start_sideload.setObjectName("PillCyan")
         self.btn_start_sideload.clicked.connect(self._start_sideload)
-        l1.addWidget(self.btn_start_sideload)
+        self.btn_cancel_sideload = GlowButton("Cancel", glow_color="#EF4444")
+        self.btn_cancel_sideload.setObjectName("PillDanger")
+        self.btn_cancel_sideload.setVisible(False)
+        self.btn_cancel_sideload.clicked.connect(self._cancel_active_task)
+        sl_act_row.addWidget(self.btn_start_sideload, 1)
+        sl_act_row.addWidget(self.btn_cancel_sideload)
+        l1.addLayout(sl_act_row)
 
         lay.addWidget(c1)
         lay.addStretch(1)
@@ -2755,9 +2784,10 @@ class LeafFlasherMainWindow(QMainWindow):
         h1.addWidget(self.btn_cmd_clear)
         h1.addSpacing(4)
         h1.addWidget(make_info_btn("Command Runner", lambda anchor: show_info_popup(
-            self, "Command Runner",
-            "Works with or without 'fastboot' / 'adb' prefix: e.g. 'fastboot flash boot' (with attached .img), 'adb sideload' (with attached .zip), 'erase frp', '-w', 'getvar all', 'devices', or 'help'.",
-            "Tap the Attach button to pick an .img or .zip file, then press Enter to execute.",
+            self,
+            tr("fg_run_a_manual_command", "Run a Manual Command"),
+            tr("fg_sends_one_typed_command_straight_to_your_c", "Sends one typed command straight to your connected phone and shows the answer in Leaves Log."),
+            tr("fg_do_not_type_fastboot_or_adb_first_type_onl", "Attach an .img or .zip first when flashing, or type 'getvar all' / 'devices'."),
             anchor=anchor
         )))
         l1.addLayout(h1)
@@ -2809,9 +2839,14 @@ class LeafFlasherMainWindow(QMainWindow):
         self.btn_cmd_run.setIcon(svg_icon("play", "#042218", 16))
         self.btn_cmd_run.setIconSize(QSize(16, 16))
         self.btn_cmd_run.clicked.connect(self._run_custom_command)
+        self.btn_cmd_cancel = GlowButton("Cancel", glow_color="#EF4444")
+        self.btn_cmd_cancel.setObjectName("PillDanger")
+        self.btn_cmd_cancel.setVisible(False)
+        self.btn_cmd_cancel.clicked.connect(self._cancel_active_task)
         crow.addWidget(self.cmd_input, 1)
         crow.addWidget(self.btn_cmd_attach)
         crow.addWidget(self.btn_cmd_run)
+        crow.addWidget(self.btn_cmd_cancel)
         l1.addLayout(crow)
         lay.addWidget(c1)
 
@@ -2860,9 +2895,11 @@ class LeafFlasherMainWindow(QMainWindow):
         h3.addWidget(self.lbl_slot_ctrl_title)
         h3.addStretch(1)
         h3.addWidget(make_info_btn("Set Active Slot", lambda anchor: show_info_popup(
-            self, "Switch Active Slot (A or B)",
-            "Tells your phone whether to start Android from Slot A or Slot B next time it boots.",
-            "Works only on A/B phones in Fastboot mode.", caution=True, anchor=anchor
+            self,
+            tr("fg_switch_active_slot_a_or_b", "Switch Active Slot (A or B)"),
+            tr("fg_tells_your_phone_whether_to_start_android", "Tells your phone whether to start Android from Slot A or Slot B next time it boots."),
+            tr("fg_works_only_on_a_b_phones_in_fastboot_mode", "Works only on A/B phones in Fastboot mode."),
+            caution=True, anchor=anchor
         )))
         l3.addLayout(h3)
         srow = QHBoxLayout()
@@ -2892,9 +2929,11 @@ class LeafFlasherMainWindow(QMainWindow):
         h4.addWidget(self.lbl_format_title)
         h4.addStretch(1)
         h4.addWidget(make_info_btn("Format Data", lambda anchor: show_info_popup(
-            self, "Format Data (Full Erase)",
-            "Wipes all personal files, apps, accounts, and phone encryption right away.",
-            "Runs immediately when clicked and cannot be undone.", caution=True, anchor=anchor
+            self,
+            tr("fg_format_data_full_erase", "Format Data (Full Erase)"),
+            tr("fg_wipes_all_personal_files_apps_accounts_and", "Wipes all personal files, apps, accounts, and phone encryption right away."),
+            tr("fg_runs_immediately_when_tapped_and_cannot_be", "Runs immediately when clicked and cannot be undone."),
+            caution=True, anchor=anchor
         )))
         l4.addLayout(h4)
         self.lbl_format_sub = QLabel("Erases all files, apps & lock data")
@@ -2994,6 +3033,9 @@ class LeafFlasherMainWindow(QMainWindow):
             self.btn_start_flash.setEnabled(False)
         self.btn_pause_flash.setEnabled(allow_flash_ctl)
         self.btn_cancel_flash.setEnabled(allow_flash_ctl)
+        self.btn_cancel_single.setEnabled(busy)
+        self.btn_cancel_sideload.setEnabled(busy)
+        self.btn_cmd_cancel.setEnabled(busy)
         for b in (
             self.btn_pick_img, self.btn_chg_part, self.btn_flash_single,
             self.btn_pick_zip_ex, self.btn_pick_sl, self.btn_start_sideload,
@@ -3581,19 +3623,19 @@ class LeafFlasherMainWindow(QMainWindow):
         self.sum_btns[0].setTitle(tr("ui_boot_restart", "Boot & Restart"))
         self.sum_btns[0].setSubtitle(f"Target Slot {self.plan_opts.slot_mode.upper()} • {reb_lbl}")
         self.sum_btns[0].setTag(f"SLOT {self.plan_opts.slot_mode.upper()}")
-        self.sum_btns[0].setTheme("#1ED484", "#123022")
+        self.sum_btns[0].setTheme("#7CE8B7", "#123022")
 
         self.sum_btns[1].setTitle(tr("ui_erase_data", "Erase Data"))
         self.sum_btns[1].setSubtitle("Formats userdata + metadata" if self.plan_opts.wipe_data else "Keeps apps, photos & data")
         self.sum_btns[1].setTag("CLEAN" if self.plan_opts.wipe_data else "DIRTY")
-        self.sum_btns[1].setTheme("#EF4444" if self.plan_opts.wipe_data else "#1ED484", "#281217" if self.plan_opts.wipe_data else "#123022")
+        self.sum_btns[1].setTheme("#EF4444" if self.plan_opts.wipe_data else "#1ED484", "#351919" if self.plan_opts.wipe_data else "#123022")
 
         self.sum_btns[2].setTitle(tr("ui_extra_files", "Extra Files"))
         self.sum_btns[2].setSubtitle(
             f"{len(self.plan_opts.extra_files)} custom override(s) attached" if has_extra else "Using stock verified ROM images"
         )
         self.sum_btns[2].setTag(f"{len(self.plan_opts.extra_files)} FILE(S)" if has_extra else "STOCK")
-        self.sum_btns[2].setTheme("#38BDF8" if has_extra else "#1ED484", "#112430" if has_extra else "#123022")
+        self.sum_btns[2].setTheme("#1ED484" if has_extra else "#7CE8B7", "#123022" if has_extra else "#131B17")
 
         self.sum_btns[3].setTitle(tr("ui_dm_verity", "dm-verity"))
         self.sum_btns[3].setSubtitle(
@@ -3602,7 +3644,7 @@ class LeafFlasherMainWindow(QMainWindow):
             else "Standard Verified Boot active"
         )
         self.sum_btns[3].setTag("DISABLED" if self.plan_opts.disable_verity else "DEFAULT")
-        self.sum_btns[3].setTheme("#F59E0B" if self.plan_opts.disable_verity else "#1ED484", "#291E0B" if self.plan_opts.disable_verity else "#123022")
+        self.sum_btns[3].setTheme("#F59E0B" if self.plan_opts.disable_verity else "#1ED484", "#281D0D" if self.plan_opts.disable_verity else "#123022")
 
         can_flash = (len(self.rom_items) > 0 and self.wizard_step == 4 and self.current_mode.is_fastboot and not self.busy_usb and not locked)
         self.btn_start_flash.setVisible(len(self.rom_items) > 0 and self.wizard_step == 4 and not self.busy_usb)
@@ -3610,11 +3652,31 @@ class LeafFlasherMainWindow(QMainWindow):
 
     def _show_current_wizard_info(self, anchor=None):
         info_map = {
-            0: ("Boot Slot & Auto Reboot", "Pick which A/B slot receives the ROM and what the phone does after flashing finishes.", "Slot A + Restart Phone is standard."),
-            1: ("Erase Old Data (Wipe)", "Clean Flash erases userdata; Dirty Flash keeps apps & data.", "Pick Yes when switching ROM brands."),
-            2: ("Add or Swap Extra Files", "Attach super_empty.img or a Magisk/KernelSU patched boot.img.", "Leave empty to flash default ROM files."),
-            3: ("Disable dm-verity Verification", "Patches vbmeta flags so Port ROMs and GSIs can boot.", "Keep Default for stock/official ROMs."),
-            4: ("Check Your Choices", "Click any summary tile to edit before tapping Start Flashing.", "Nothing starts until you click Start Flashing."),
+            0: (
+                tr("fg_boot_slot_auto_reboot", "Boot Slot & Auto Reboot"),
+                tr("fg_phones_with_a_b_have_two_system_sides_slot", "Pick which A/B slot receives the ROM and what the phone does after flashing finishes."),
+                tr("fg_keep_slot_a_and_restart_phone_system_only", "Slot A + Restart Phone is standard."),
+            ),
+            1: (
+                tr("fg_erase_old_data_wipe", "Erase Old Data (Wipe)"),
+                tr("fg_deletes_all_apps_photos_accounts_and_setti", "Clean Flash erases userdata; Dirty Flash keeps apps & data."),
+                tr("fg_pick_yes_clean_flash_when_installing_a_new", "Pick Yes when switching ROM brands."),
+            ),
+            2: (
+                tr("fg_add_or_swap_extra_files", "Add or Swap Extra Files"),
+                tr("fg_lets_you_put_in_extra_img_files_like_super", "Attach super_empty.img or a Magisk/KernelSU patched boot.img."),
+                tr("fg_pick_yes_if_your_guide_gave_you_super_empt", "Leave empty to flash default ROM files."),
+            ),
+            3: (
+                tr("fg_disable_dm_verity_verification", "Disable dm-verity Verification"),
+                tr("fg_disables_android_s_strict_dm_verity_vbmeta", "Patches vbmeta flags so Port ROMs and GSIs can boot."),
+                tr("fg_pick_yes_for_port_roms_or_gsis_pick_keep_d", "Keep Default for stock/official ROMs."),
+            ),
+            4: (
+                tr("ui_check_your_choices", "Check Your Choices"),
+                tr("ui_tap_any_box_to_edit", "Click any summary tile to edit before tapping Start Flashing."),
+                tr("action_start_flashing", "Nothing starts until you click Start Flashing."),
+            ),
         }
         t, b, tip = info_map[self.wizard_step]
         show_info_popup(self, t, b, tip, anchor=anchor)
@@ -3864,13 +3926,14 @@ class LeafFlasherMainWindow(QMainWindow):
 
     def _start_single_flash(self):
         if not self.single_img_path or not os.path.exists(self.single_img_path):
-            show_info_popup(self, "No Image", "Pick an .img file first.")
+            show_info_popup(self, tr("ui_flash_one_image", "No Image"), tr("ui_pick_a_rom_zip_or_an_extracted_folder", "Pick an .img file first."))
             return
         self._dismiss_workspace_banner()
         self.busy_usb = True
         self.is_cancelled = False
         self._single_start_ts = time.time()
         self.single_prog_wrap.setVisible(True)
+        self.btn_cancel_single.setVisible(True)
         self.lbl_single_prog.setText(f"Flashing {self.single_target_part}…")
         self.lbl_single_pct.setText("0%")
         self.pbar_single.setValue(0)
@@ -3879,9 +3942,16 @@ class LeafFlasherMainWindow(QMainWindow):
 
         def run():
             try:
+                if not fastboot_has_device(cancel_flag=lambda: self.is_cancelled):
+                    self.signals.task_finished.emit(
+                        "single",
+                        False,
+                        "Cancelled" if self.is_cancelled else tr("status_no_phone", "No Fastboot device connected"),
+                    )
+                    return
                 vmap = fastboot_getvars(cancel_flag=lambda: self.is_cancelled, proc_holder=self._active_proc)
-                if not vmap and find_android_usb_interface(target_proto=3) is None:
-                    self.signals.task_finished.emit("single", False, "No Fastboot device connected")
+                if self.is_cancelled:
+                    self.signals.task_finished.emit("single", False, "Cancelled")
                     return
                 cur_slot = vmap.get("current-slot", "")
                 target = self.single_target_part
@@ -3953,13 +4023,14 @@ class LeafFlasherMainWindow(QMainWindow):
 
     def _start_sideload(self):
         if not self.sideload_zip_path or not os.path.exists(self.sideload_zip_path):
-            show_info_popup(self, "No ZIP", "Pick a recovery .zip file first.")
+            show_info_popup(self, tr("ui_adb_sideload", "No ZIP"), tr("ui_choose_sideload_zip", "Pick a recovery .zip file first."))
             return
         self._dismiss_workspace_banner()
         self.busy_usb = True
         self.is_cancelled = False
         self._sideload_start_ts = time.time()
         self.sl_prog_wrap.setVisible(True)
+        self.btn_cancel_sideload.setVisible(True)
         self.lbl_sideload_prog.setText("Sending package…")
         self.lbl_sideload_pct.setText("0%")
         self.pbar_sideload.setValue(0)
@@ -3968,6 +4039,13 @@ class LeafFlasherMainWindow(QMainWindow):
 
         def run():
             try:
+                if not adb_has_device(cancel_flag=lambda: self.is_cancelled):
+                    self.signals.task_finished.emit(
+                        "sideload",
+                        False,
+                        "Cancelled" if self.is_cancelled else "No ADB / Sideload device connected",
+                    )
+                    return
                 ok, msg = adb_sideload_zip(
                     self.sideload_zip_path,
                     progress_cb=lambda d, t: self.signals.sideload_progress.emit(
@@ -4040,6 +4118,11 @@ class LeafFlasherMainWindow(QMainWindow):
         self._animate_cmd_terminal_height(target_h)
 
     def _on_cmd_status(self, state: str, text: str):
+        if state in ("success", "failed"):
+            self.btn_cmd_cancel.setVisible(False)
+            if getattr(self, "ui_locked", False) and self.busy_usb:
+                self.busy_usb = False
+                self._set_ui_busy(False)
         if state == "success":
             self._show_workspace_banner(True, text or "Command completed")
         elif state == "failed":
@@ -4047,11 +4130,9 @@ class LeafFlasherMainWindow(QMainWindow):
 
     def _run_custom_command(self):
         raw = self.cmd_input.text().strip()
-        if not raw:
+        if not raw or getattr(self, "busy_usb", False):
             return
         attached_path = self.cmd_attached_path
-        self.signals.cmd_status.emit("running", f"Running: {raw}")
-        self.signals.cmd_line.emit(f"> {raw}")
         tokens = raw.split()
         is_adb = False
         if tokens[0].lower() == "fastboot":
@@ -4061,65 +4142,91 @@ class LeafFlasherMainWindow(QMainWindow):
             tokens = tokens[1:]
 
         if not tokens or tokens[0].lower() == "help":
+            self.signals.cmd_line.emit(f"> {raw}")
             self.signals.cmd_line.emit(
                 "Supported: flash <part> (with attached .img), adb sideload (with attached .zip), getvar <var>, erase <part>, -w, reboot [bootloader|fastboot|recovery], set_active <a|b>, devices, oem <cmd>, adb shell <cmd>"
             )
             self.signals.cmd_status.emit("success", "Help displayed")
             return
 
+        self.busy_usb = True
+        self.is_cancelled = False
+        self.btn_cmd_cancel.setVisible(True)
+        self._set_ui_busy(True, allow_flash_ctl=False)
+        self.signals.cmd_status.emit("running", f"Running: {raw}")
+        self.signals.cmd_line.emit(f"> {raw}")
+
         def run():
-            use_adb = is_adb or tokens[0].lower() in ("shell", "sideload")
-            run_args = list(tokens)
-            if use_adb:
-                if run_args[0].lower() == "sideload" and len(run_args) == 1:
-                    if not attached_path or not os.path.isfile(attached_path):
-                        self.signals.cmd_line.emit("✗ No .zip attached. Click Attach to pick a recovery ZIP.")
-                        self.signals.cmd_status.emit("failed", "No ZIP attached")
+            try:
+                use_adb = is_adb or tokens[0].lower() in ("shell", "sideload")
+                run_args = list(tokens)
+                cmd0 = run_args[0].lower()
+                if use_adb:
+                    if cmd0 == "sideload" and len(run_args) == 1:
+                        if not attached_path or not os.path.isfile(attached_path):
+                            self.signals.cmd_line.emit("✗ No .zip attached. Click Attach to pick a recovery ZIP.")
+                            self.signals.cmd_status.emit("failed", "No ZIP attached")
+                            return
+                        run_args.append(attached_path)
+                    if cmd0 != "devices" and not adb_has_device(cancel_flag=lambda: self.is_cancelled):
+                        self.signals.cmd_line.emit("✗ Cancelled" if self.is_cancelled else "✗ No ADB device connected")
+                        self.signals.cmd_status.emit("failed", "Cancelled" if self.is_cancelled else tr("status_no_phone", "No ADB device connected"))
                         return
-                    run_args.append(attached_path)
+                    rc, out = run_tool(
+                        "adb",
+                        run_args,
+                        timeout=300.0 if cmd0 == "sideload" else 45.0,
+                        line_cb=lambda s: self.signals.cmd_line.emit(s),
+                        proc_holder=self._active_proc,
+                        cancel_flag=lambda: self.is_cancelled,
+                        abort_waiting_sec=2.5,
+                    )
+                    if self.is_cancelled or rc == -2:
+                        self.signals.cmd_status.emit("failed", "Cancelled")
+                    elif rc == 0:
+                        self.signals.cmd_status.emit("success", f"ADB {run_args[0]} completed")
+                    else:
+                        self.signals.cmd_status.emit("failed", out.splitlines()[-1] if out.strip() else "ADB command failed")
+                    return
+
+                if cmd0 == "flash":
+                    if len(run_args) < 2:
+                        self.signals.cmd_line.emit("✗ Usage: fastboot flash <partition> (attach .img first)")
+                        self.signals.cmd_status.emit("failed", "Missing partition name")
+                        return
+                    if len(run_args) == 2:
+                        if not attached_path or not os.path.isfile(attached_path):
+                            self.signals.cmd_line.emit(f"✗ No image attached for '{run_args[1]}'. Click Attach to pick an .img/.bin.")
+                            self.signals.cmd_status.emit("failed", "No file attached")
+                            return
+                        run_args.append(attached_path)
+
+                if cmd0 != "devices" and not fastboot_has_device(cancel_flag=lambda: self.is_cancelled):
+                    self.signals.cmd_line.emit("✗ Cancelled" if self.is_cancelled else "✗ No Fastboot device connected")
+                    self.signals.cmd_status.emit("failed", "Cancelled" if self.is_cancelled else tr("status_no_phone", "No Fastboot device connected"))
+                    return
+
                 rc, out = run_tool(
-                    "adb",
+                    "fastboot",
                     run_args,
-                    timeout=300.0 if run_args[0].lower() == "sideload" else 45.0,
+                    timeout=300.0 if cmd0 in ("flash", "update", "-w", "erase") else 25.0,
                     line_cb=lambda s: self.signals.cmd_line.emit(s),
                     proc_holder=self._active_proc,
-                    abort_waiting_sec=5.0,
+                    cancel_flag=lambda: self.is_cancelled,
+                    abort_waiting_sec=0.0 if cmd0 == "devices" else 2.5,
                 )
-                if rc == 0:
-                    self.signals.cmd_status.emit("success", f"ADB {run_args[0]} completed")
+                ok = (rc == 0) and ("failed" not in out.lower())
+                if self.is_cancelled or rc == -2:
+                    self.signals.cmd_status.emit("failed", "Cancelled")
+                elif cmd0 == "devices" and not out.strip():
+                    self.signals.cmd_line.emit("(no fastboot devices connected)")
+                    self.signals.cmd_status.emit("failed", tr("status_no_phone", "No fastboot device"))
+                elif ok:
+                    self.signals.cmd_status.emit("success", f"Completed: {raw}")
                 else:
-                    self.signals.cmd_status.emit("failed", out.splitlines()[-1] if out.strip() else "ADB command failed")
-                return
-
-            cmd0 = run_args[0].lower()
-            if cmd0 == "flash":
-                if len(run_args) < 2:
-                    self.signals.cmd_line.emit("✗ Usage: fastboot flash <partition> (attach .img first)")
-                    self.signals.cmd_status.emit("failed", "Missing partition name")
-                    return
-                if len(run_args) == 2:
-                    if not attached_path or not os.path.isfile(attached_path):
-                        self.signals.cmd_line.emit(f"✗ No image attached for '{run_args[1]}'. Click Attach to pick an .img/.bin.")
-                        self.signals.cmd_status.emit("failed", "No file attached")
-                        return
-                    run_args.append(attached_path)
-
-            rc, out = run_tool(
-                "fastboot",
-                run_args,
-                timeout=300.0 if cmd0 in ("flash", "update", "-w", "erase") else 25.0,
-                line_cb=lambda s: self.signals.cmd_line.emit(s),
-                proc_holder=self._active_proc,
-                abort_waiting_sec=0.0 if cmd0 == "devices" else 5.0,
-            )
-            ok = (rc == 0) and ("failed" not in out.lower())
-            if cmd0 == "devices" and not out.strip():
-                self.signals.cmd_line.emit("(no fastboot devices connected)")
-                self.signals.cmd_status.emit("failed", "No fastboot device")
-            elif ok:
-                self.signals.cmd_status.emit("success", f"Completed: {raw}")
-            else:
-                self.signals.cmd_status.emit("failed", out.splitlines()[-1] if out.strip() else f"Fastboot failed ({rc})")
+                    self.signals.cmd_status.emit("failed", out.splitlines()[-1] if out.strip() else f"Fastboot failed ({rc})")
+            finally:
+                self._active_proc = [None]
 
         threading.Thread(target=run, daemon=True).start()
 
@@ -4215,6 +4322,7 @@ class LeafFlasherMainWindow(QMainWindow):
         self.btn_chg_part.setText(tr("action_change", "Change"))
         self.chk_disable_avb.setText(tr("ui_disable_avb", "Disable AVB"))
         self.btn_flash_single.setText(tr("pc_flash_partition", tr("action_start_flashing", "Flash Partition")))
+        self.btn_cancel_single.setText(tr("action_cancel", "Cancel"))
         self.lbl_extract_title.setText(tr("ui_extract_1_or_more_img_from_zip", "Extract 1 or more img from zip"))
         self.lbl_extract_sub.setText(tr("ui_save_boot_init_boot_dtbo_to_downloads_for", "Save boot, init_boot, dtbo… to Downloads/LeafFlasher for KernelSU / Magisk patching"))
         self.btn_pick_zip_ex.setText("  " + tr("ui_pick_rom_zip_archive", "Pick ROM .zip Archive"))
@@ -4227,10 +4335,12 @@ class LeafFlasherMainWindow(QMainWindow):
         for b, k, d in zip(self.adb_quick_btns, quick_keys, quick_defs):
             b.setText(tr(k, d))
         self.btn_start_sideload.setText(tr("pc_start_sideload", tr("ui_adb_sideload", "Start ADB Sideload")))
+        self.btn_cancel_sideload.setText(tr("action_cancel", "Cancel"))
 
         self.lbl_cmd_title.setText(tr("ui_command_runner", "Command Runner"))
         self.btn_cmd_clear.setText(tr("ui_clear", "Clear"))
         self.btn_cmd_run.setText(" " + tr("pc_run", tr("ui_run_command", "Run")))
+        self.btn_cmd_cancel.setText(tr("action_cancel", "Cancel"))
         self.lbl_reboot_ctrl_title.setText(tr("ui_reboot_controls", "Reboot Controls"))
         reb_keys = ("ui_reboot_system", "ui_bootloader", "ui_fastbootd", "ui_recovery")
         reb_defs = ("Reboot System", "Bootloader", "Fastbootd", "Recovery")
@@ -4298,6 +4408,9 @@ class LeafFlasherMainWindow(QMainWindow):
         self._active_proc = [None]
         self.btn_pause_flash.setVisible(False)
         self.btn_cancel_flash.setVisible(False)
+        self.btn_cancel_single.setVisible(False)
+        self.btn_cancel_sideload.setVisible(False)
+        self.btn_cmd_cancel.setVisible(False)
         self.unpack_box.setVisible(False)
         for row_w, _, _, _ in self.unpack_worker_rows:
             row_w.setVisible(False)
@@ -4310,6 +4423,10 @@ class LeafFlasherMainWindow(QMainWindow):
             self._set_pbar_failed(self.pbar_flash_file, True)
             self._set_pbar_failed(self.pbar_single, True)
             self._set_pbar_failed(self.pbar_sideload, True)
+            if self.pbar_single._target <= 0.0:
+                self.single_prog_wrap.setVisible(False)
+            if self.pbar_sideload._target <= 0.0:
+                self.sl_prog_wrap.setVisible(False)
         self._set_ui_busy(False)
         self._refresh_wizard_ui()
         self._poll_usb_async()
@@ -4325,14 +4442,21 @@ class LeafFlasherMainWindow(QMainWindow):
             self._offer_cleanup_unpacked_dir()
 
     def _show_tour(self, anchor=None):
+        body = (
+            f"1. {tr('fg_connect_your_phone', 'Connect Your Phone')}\n"
+            f"{tr('fg_plug_the_other_phone_into_this_phone_using', 'Plug your phone into your PC using a USB cable in Fastboot or Recovery ADB Sideload mode.')}\n\n"
+            f"2. {tr('fg_pick_rom_answer_4_questions', 'Pick ROM & Answer 4 Questions')}\n"
+            f"{tr('fg_tap_choose_rom_to_pick_a_zip_or_rom_folder', 'Choose a ROM .zip, payload.bin, or folder and step through Boot, Wipe, Extra Files, and dm-verity.')}\n\n"
+            f"3. {tr('fg_one_file_or_sideload', 'One File or Sideload')}\n"
+            f"{tr('fg_want_to_flash_just_one_file_like_rooted_bo', 'Use Partition to flash one .img or extract boot/init_boot, or Sideload for Recovery ZIPs.')}\n\n"
+            f"4. {tr('fg_watch_progress_tools', 'Watch Progress & Tools')}\n"
+            f"{tr('fg_while_flashing_runs_everything_unnecessary', 'Watch live transfer progress, Pause/Cancel anytime, or use Tools for reboots and commands.')}"
+        )
         show_info_popup(
             self,
-            "Leaf Flasher Quick Guide",
-            "1. Connect your target phone via USB (Fastboot, FastbootD, or Recovery ADB Sideload).\n"
-            "2. Flasher Tab: Pick a ROM .zip, payload.bin, or folder and walk through the 4 choices.\n"
-            "3. Partition Tab: Flash one .img or extract specific .img files straight from a ROM .zip.\n"
-            "4. Sideload & Tools: Send Recovery ZIPs or run Fastboot/ADB commands via bundled Google platform-tools 34.0.5.",
-            "Click any (i) button anywhere in the app to read a simple explanation.",
+            "Leaf Flasher",
+            body,
+            tr("fg_tap_any_small_i_button_anywhere_in_the_app", "Click any (i) button anywhere in the app to read a simple explanation."),
             anchor=anchor
         )
 

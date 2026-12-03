@@ -49,6 +49,8 @@ def run_tool(
     abort_waiting_sec: float = 6.0,
 ) -> Tuple[int, str]:
     """Runs bundled platform-tools fastboot/adb cleanly with hidden console, line streaming & cancellation."""
+    if cancel_flag and cancel_flag():
+        return -2, "Cancelled"
     bin_path = adb_exe() if tool == "adb" else fastboot_exe()
     pt_dir = get_platform_tools_dir()
     cmd = [bin_path] + args
@@ -185,13 +187,38 @@ def fastboot_command(
     return ok, out
 
 
+def fastboot_has_device(cancel_flag: Optional[Callable[[], bool]] = None) -> bool:
+    """Fast non-blocking check whether any device is visible to fastboot."""
+    rc, out = run_tool("fastboot", ["devices"], timeout=2.0, cancel_flag=cancel_flag, abort_waiting_sec=0.0)
+    return rc == 0 and any("fastboot" in ln.lower() for ln in out.splitlines() if ln.strip())
+
+
+def adb_has_device(cancel_flag: Optional[Callable[[], bool]] = None) -> bool:
+    """Fast check whether any ADB / recovery / sideload device is visible."""
+    if find_android_usb_interface(target_proto=1) is None:
+        rc, out = run_tool("adb", ["devices"], timeout=2.0, cancel_flag=cancel_flag, abort_waiting_sec=0.0)
+        return rc == 0 and len([ln for ln in out.splitlines()[1:] if ln.strip()]) > 0
+    rc, out = run_tool("adb", ["devices"], timeout=2.5, cancel_flag=cancel_flag, abort_waiting_sec=0.0)
+    return rc == 0 and len([ln for ln in out.splitlines()[1:] if ln.strip()]) > 0
+
+
 def fastboot_getvars(
     cancel_flag: Optional[Callable[[], bool]] = None,
     proc_holder: Optional[list] = None,
 ) -> Dict[str, str]:
-    """Queries fastboot getvar all cleanly in one pass, with safe single-var fallback."""
+    """Queries fastboot getvar all cleanly in one pass, returning immediately if no device is present."""
+    rc_dev, out_dev = run_tool(
+        "fastboot", ["devices"], timeout=2.0, proc_holder=proc_holder, cancel_flag=cancel_flag, abort_waiting_sec=0.0
+    )
+    if rc_dev != 0 or not out_dev.strip():
+        return {}
+
     vars_map: Dict[str, str] = {}
-    rc, out = run_tool("fastboot", ["getvar", "all"], timeout=8.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+    rc, out = run_tool(
+        "fastboot", ["getvar", "all"], timeout=8.0, proc_holder=proc_holder, cancel_flag=cancel_flag, abort_waiting_sec=2.0
+    )
+    if rc in (-2, -4):
+        return vars_map
     for raw in out.splitlines():
         line = raw.strip()
         if line.startswith("(bootloader)"):
@@ -204,8 +231,14 @@ def fastboot_getvars(
                 vars_map[k] = v
 
     for key in ("product", "current-slot", "is-userspace", "slot-count", "max-download-size"):
+        if cancel_flag and cancel_flag():
+            break
         if key not in vars_map:
-            rc2, out2 = run_tool("fastboot", ["getvar", key], timeout=3.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+            rc2, out2 = run_tool(
+                "fastboot", ["getvar", key], timeout=2.5, proc_holder=proc_holder, cancel_flag=cancel_flag, abort_waiting_sec=1.5
+            )
+            if rc2 in (-2, -4):
+                break
             for raw in out2.splitlines():
                 line = raw.strip()
                 if line.startswith(f"{key}:"):
