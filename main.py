@@ -1,9 +1,12 @@
 import ctypes
 import os
+import shutil
 import sys
 import threading
 import time
 from typing import List, Optional, Tuple
+
+from i18n import tr, set_language, get_language, get_language_meta, list_languages, is_rtl
 
 from PySide6.QtCore import (
     QByteArray,
@@ -297,14 +300,14 @@ QPushButton#HeaderCircleBtn {
     background-color: #131B17;
     color: #8BD8B5;
     border: 1px solid rgba(255, 255, 255, 22);
-    border-radius: 20px;
-    min-width: 40px;
-    max-width: 40px;
-    min-height: 40px;
-    max-height: 40px;
+    border-radius: 17px;
+    min-width: 34px;
+    max-width: 34px;
+    min-height: 34px;
+    max-height: 34px;
     padding: 0px;
     font-weight: 800;
-    font-size: 16px;
+    font-size: 15px;
 }
 QPushButton#HeaderCircleBtn:hover {
     background-color: #1C2B24;
@@ -1250,7 +1253,21 @@ SVG_PATHS = {
     "note_add": "M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 14h-3v3h-2v-3H8v-2h3v-3h2v3h3v2zm-3-7V3.5L18.5 9H13z",
     "factcheck": "M20 3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-9 14H5v-2h6v2zm0-4H5v-2h6v2zm0-4H5V7h6v2zm4.82 6L12 12.16l1.41-1.41 2.41 2.42 4.24-4.24 1.41 1.41L15.82 15z",
     "delete_sweep": "M15 16h4v2h-4zm0-8h7v2h-7zm0 4h6v2h-6zM3 18c0 1.1.9 2 2 2h6c1.1 0 2-.9 2-2V8H3v10zM14 5h-3l-1-1H6L5 5H2v2h12z",
+    "globe": "M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zm6.93 6h-2.95a15.65 15.65 0 0 0-1.38-3.56A8.03 8.03 0 0 1 18.92 8zM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96zM4.26 14C4.1 13.36 4 12.69 4 12s.1-1.36.26-2h3.38c-.08.66-.14 1.32-.14 2s.06 1.34.14 2H4.26zm.82 2h2.95c.32 1.25.78 2.45 1.38 3.56A7.987 7.987 0 0 1 5.08 16zm2.95-8H5.08a7.987 7.987 0 0 1 4.33-3.56A15.65 15.65 0 0 0 8.03 8zM12 19.96c-.83-1.2-1.48-2.53-1.91-3.96h3.82c-.43 1.43-1.08 2.76-1.91 3.96zM14.34 14H9.66c-.09-.66-.16-1.32-.16-2s.07-1.35.16-2h4.68c.09.65.16 1.32.16 2s-.07 1.34-.16 2zm.25 5.56c.6-1.11 1.06-2.31 1.38-3.56h2.95a8.03 8.03 0 0 1-4.33 3.56zM16.36 14c.08-.66.14-1.32.14-2s-.06-1.34-.14-2h3.38c.16.64.26 1.31.26 2s-.1 1.36-.26 2h-3.38z",
 }
+
+
+def dir_size_bytes(path: str) -> int:
+    total = 0
+    if not path or not os.path.isdir(path):
+        return 0
+    for root, _, files in os.walk(path):
+        for fn in files:
+            try:
+                total += os.path.getsize(os.path.join(root, fn))
+            except OSError:
+                pass
+    return total
 
 
 def svg_icon(name: str, color: str = "#8BD8B5", size: int = 18) -> QIcon:
@@ -1352,7 +1369,7 @@ def show_info_popup(parent: QWidget, title: str, body: str, tip: str = "", cauti
         tl.addWidget(lbl_tip)
         cl.addWidget(tip_box)
 
-    btn = GlowButton("Got It", glow_color="#1ED484")
+    btn = GlowButton(tr("ui_got_it", "Got It"), glow_color="#1ED484")
     btn.setObjectName("PillPrimary")
     btn.clicked.connect(dlg.accept)
     cl.addWidget(btn)
@@ -1361,6 +1378,155 @@ def show_info_popup(parent: QWidget, title: str, body: str, tip: str = "", cauti
     # Android AnchoredDialog-style smooth fade + slide-up animation
     animate_dialog_entrance(dlg, anchor=anchor, parent=parent)
     dlg.exec()
+
+
+def show_confirm_popup(
+    parent: QWidget,
+    title: str,
+    body: str,
+    yes_text: str,
+    no_text: str,
+    caution: bool = False,
+    yes_glow: str = "#1ED484",
+    anchor: Optional[QWidget] = None,
+) -> bool:
+    """Styled OneUI confirmation dialog returning True only on explicit confirm."""
+    dlg = QDialog(parent)
+    dlg.setWindowTitle(title)
+    dlg.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+    dlg.setAttribute(Qt.WA_TranslucentBackground)
+    dlg.setMinimumWidth(520)
+    dlg.setMaximumWidth(640)
+
+    lay = QVBoxLayout(dlg)
+    lay.setContentsMargins(16, 16, 16, 16)
+
+    card = OneUiBubbleFrame("OneUiCardAlt")
+    glow = QGraphicsDropShadowEffect(card)
+    glow.setBlurRadius(34)
+    glow.setOffset(0, 6)
+    glow.setColor(QColor(239, 68, 68, 70) if caution else QColor(30, 212, 132, 70))
+    card.setGraphicsEffect(glow)
+
+    cl = QVBoxLayout(card)
+    cl.setSpacing(14)
+    cl.setContentsMargins(22, 22, 22, 22)
+
+    top_row = QHBoxLayout()
+    lbl_t = QLabel(title)
+    lbl_t.setStyleSheet(f"font-size: 17px; font-weight: 800; color: {'#FCA5A5' if caution else '#F2F7F4'};")
+    btn_x = GlowButton("✕", glow_color="#8CA398")
+    btn_x.setObjectName("InfoBtn")
+    btn_x.clicked.connect(dlg.reject)
+    top_row.addWidget(lbl_t, 1)
+    top_row.addWidget(btn_x)
+    cl.addLayout(top_row)
+
+    lbl_b = QLabel(body)
+    lbl_b.setWordWrap(True)
+    lbl_b.setStyleSheet("font-size: 13px; color: #D6E6DE; font-weight: 600;")
+    cl.addWidget(lbl_b)
+
+    brow = QHBoxLayout()
+    brow.setSpacing(10)
+    btn_no = GlowButton(no_text, glow_color="#8CA398")
+    btn_no.setObjectName("ChoiceBtn")
+    btn_no.clicked.connect(dlg.reject)
+    btn_yes = GlowButton(yes_text, glow_color=yes_glow)
+    btn_yes.setObjectName("PillDanger" if caution else "PillPrimary")
+    btn_yes.clicked.connect(dlg.accept)
+    brow.addWidget(btn_no, 1)
+    brow.addWidget(btn_yes, 1)
+    cl.addLayout(brow)
+
+    lay.addWidget(card)
+    animate_dialog_entrance(dlg, anchor=anchor, parent=parent)
+    return dlg.exec() == QDialog.Accepted
+
+
+def show_language_picker(parent: QWidget, anchor: Optional[QWidget] = None) -> Optional[str]:
+    """OneUI searchable language picker across all 35 supported languages."""
+    dlg = QDialog(parent)
+    dlg.setWindowTitle(tr("pc_select_language", "Choose App Language"))
+    dlg.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+    dlg.setAttribute(Qt.WA_TranslucentBackground)
+    pw, ph = compute_popup_size(parent, min_w=520, min_h=560, tall=True)
+    dlg.resize(pw, ph)
+
+    lay = QVBoxLayout(dlg)
+    lay.setContentsMargins(16, 16, 16, 16)
+    card = OneUiBubbleFrame("OneUiCardAlt")
+    glow = QGraphicsDropShadowEffect(card)
+    glow.setBlurRadius(34)
+    glow.setOffset(0, 6)
+    glow.setColor(QColor(30, 212, 132, 70))
+    card.setGraphicsEffect(glow)
+    lay.addWidget(card)
+
+    cl = QVBoxLayout(card)
+    cl.setSpacing(10)
+    cl.setContentsMargins(20, 18, 20, 18)
+
+    top_row = QHBoxLayout()
+    lbl_t = QLabel(tr("pc_select_language", "Choose App Language"))
+    lbl_t.setStyleSheet("font-size: 17px; font-weight: 800; color: #F2F7F4;")
+    btn_x = GlowButton("✕", glow_color="#8CA398")
+    btn_x.setObjectName("InfoBtn")
+    btn_x.clicked.connect(dlg.reject)
+    top_row.addWidget(lbl_t, 1)
+    top_row.addWidget(btn_x)
+    cl.addLayout(top_row)
+
+    lbl_sub = QLabel(tr("pc_lang_hint", "Updates tabs, controls, and dialogs live across all 35 supported languages."))
+    lbl_sub.setWordWrap(True)
+    lbl_sub.setStyleSheet("color: #8CA398; font-size: 12px; font-weight: 600;")
+    cl.addWidget(lbl_sub)
+
+    search = QLineEdit()
+    search.setPlaceholderText(tr("pc_lang_search", "Search language…"))
+    cl.addWidget(search)
+
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.NoFrame)
+    inner = QWidget()
+    ilay = QVBoxLayout(inner)
+    ilay.setContentsMargins(0, 0, 4, 0)
+    ilay.setSpacing(6)
+    scroll.setWidget(inner)
+    cl.addWidget(scroll, 1)
+
+    chosen = [None]
+    cur_code = get_language()
+    lang_btns = []
+
+    for meta in list_languages():
+        code = meta["code"]
+        b = GlowButton(f"{meta['native']}   •   {meta['name']}  ({code})", glow_color="#1ED484")
+        b.setObjectName("ChoiceBtn")
+        b.setProperty("selected", code == cur_code)
+        b.setStyleSheet("text-align: left; padding-left: 16px;")
+
+        def pick(c=code):
+            chosen[0] = c
+            dlg.accept()
+
+        b.clicked.connect(pick)
+        ilay.addWidget(b)
+        lang_btns.append((meta, b))
+    ilay.addStretch(1)
+
+    def _filter(txt: str):
+        q = txt.strip().lower()
+        for meta, btn in lang_btns:
+            vis = (not q) or (q in meta["name"].lower()) or (q in meta["native"].lower()) or (q in meta["code"].lower())
+            btn.setVisible(vis)
+
+    search.textChanged.connect(_filter)
+    animate_dialog_entrance(dlg, anchor=anchor, parent=parent)
+    if dlg.exec() == QDialog.Accepted:
+        return chosen[0]
+    return None
 
 
 class ZipExtractorDialog(QDialog):
@@ -1668,10 +1834,12 @@ class LeafFlasherMainWindow(QMainWindow):
         self.move(avail.topLeft())
         ico_path = resource_path(os.path.join("assets", "icon.ico"))
         png_path = resource_path(os.path.join("assets", "icon.png"))
-        if os.path.exists(ico_path):
-            self.setWindowIcon(QIcon(ico_path))
-        elif os.path.exists(png_path):
-            self.setWindowIcon(QIcon(png_path))
+        primary_icon = ico_path if sys.platform == "win32" else png_path
+        fallback_icon = png_path if sys.platform == "win32" else ico_path
+        if os.path.exists(primary_icon):
+            self.setWindowIcon(QIcon(primary_icon))
+        elif os.path.exists(fallback_icon):
+            self.setWindowIcon(QIcon(fallback_icon))
 
         self.signals = UiSignals()
         self.current_mode = DeviceMode.DISCONNECTED
@@ -1682,6 +1850,7 @@ class LeafFlasherMainWindow(QMainWindow):
         self._active_proc = [None]
 
         self.rom_source_path = ""
+        self.rom_unpacked_dir = ""
         self.rom_items: List[RomPartitionItem] = []
         self.wizard_step = 0
         self.plan_opts = FlashPlanOptions()
@@ -1693,11 +1862,12 @@ class LeafFlasherMainWindow(QMainWindow):
         self.single_target_part = "boot"
         self.sideload_zip_path = ""
 
+        self._dot_phase = False
         self._build_ui()
+        self._retranslate_ui()
         self._connect_signals()
 
         # Subtle device status dot pulse animation
-        self._dot_phase = False
         self._dot_timer = QTimer(self)
         self._dot_timer.timeout.connect(self._pulse_status_dot)
         self._dot_timer.start(850)
@@ -1768,20 +1938,20 @@ class LeafFlasherMainWindow(QMainWindow):
         sidebar_lay.setSpacing(12)
         sidebar_lay.setContentsMargins(15, 14, 15, 14)
 
-        # Exact Android Header: Crisp LeafLogo + Rounded Gradient "Leaf Flasher" + "by sid_imp" pill + ? / ↻ buttons
+        # Exact Android Header: Crisp LeafLogo + Rounded Gradient "Leaf Flasher" + "by sid_imp" pill + 🌐 / ? / ↻ buttons
         hdr = QHBoxLayout()
-        hdr.setSpacing(10)
+        hdr.setSpacing(6)
 
-        hdr.addWidget(LeafLogoWidget(50))
+        hdr.addWidget(LeafLogoWidget(44))
 
         title_col = QVBoxLayout()
         title_col.setSpacing(3)
         lbl_app = GradientTextLabel(
             "Leaf Flasher",
-            22,
+            20,
             ["#DDF0E5", "#8BD8B5", "#34C488", "#47BDAD"],
             bold=True,
-            letter_spacing=0.4,
+            letter_spacing=0.3,
         )
         title_col.addWidget(lbl_app)
 
@@ -1805,20 +1975,28 @@ class LeafFlasherMainWindow(QMainWindow):
 
         hdr.addLayout(title_col, 1)
 
+        self.btn_lang = GlowButton("", glow_color="#8BD8B5")
+        self.btn_lang.setObjectName("HeaderCircleBtn")
+        self.btn_lang.setIcon(svg_icon("globe", "#8BD8B5", 17))
+        self.btn_lang.setIconSize(QSize(17, 17))
+        self.btn_lang.setToolTip(tr("pc_select_language", "Choose App Language"))
+        self.btn_lang.clicked.connect(lambda: self._open_language_picker(self.btn_lang))
+
         self.btn_tour = GlowButton("", glow_color="#8BD8B5")
         self.btn_tour.setObjectName("HeaderCircleBtn")
-        self.btn_tour.setIcon(svg_icon("help", "#8BD8B5", 19))
-        self.btn_tour.setIconSize(QSize(19, 19))
+        self.btn_tour.setIcon(svg_icon("help", "#8BD8B5", 17))
+        self.btn_tour.setIconSize(QSize(17, 17))
         self.btn_tour.setToolTip("Open App Guide")
         self.btn_tour.clicked.connect(lambda: self._show_tour(self.btn_tour))
 
         self.btn_refresh = GlowButton("", glow_color="#1ED484")
         self.btn_refresh.setObjectName("HeaderCircleBtn")
-        self.btn_refresh.setIcon(svg_icon("refresh", "#1ED484", 19))
-        self.btn_refresh.setIconSize(QSize(19, 19))
+        self.btn_refresh.setIcon(svg_icon("refresh", "#1ED484", 17))
+        self.btn_refresh.setIconSize(QSize(17, 17))
         self.btn_refresh.setToolTip("Refresh USB Connection")
         self.btn_refresh.clicked.connect(self._poll_usb_async)
 
+        hdr.addWidget(self.btn_lang)
         hdr.addWidget(self.btn_tour)
         hdr.addWidget(self.btn_refresh)
         sidebar_lay.addLayout(hdr)
@@ -1874,22 +2052,22 @@ class LeafFlasherMainWindow(QMainWindow):
         # Leaves Log Console directly below Navigation
         log_hdr = QHBoxLayout()
         log_hdr.setSpacing(6)
-        lbl_log = QLabel("Leaves Log")
-        lbl_log.setStyleSheet("font-weight: 800; color: #8BD8B5; font-size: 13px;")
+        self.lbl_log_title = QLabel("Leaves Log")
+        self.lbl_log_title.setStyleSheet("font-weight: 800; color: #8BD8B5; font-size: 13px;")
         self.btn_copy_log = GlowButton("Copy", glow_color="#8BD8B5")
         self.btn_copy_log.setObjectName("SmallChipBtn")
         self.btn_copy_log.setIcon(svg_icon("copy", "#8BD8B5", 13))
         self.btn_copy_log.setIconSize(QSize(13, 13))
         self.btn_copy_log.clicked.connect(self._copy_log_to_clipboard)
-        btn_clr = GlowButton("Clear", glow_color="#8CA398")
-        btn_clr.setObjectName("SmallChipBtn")
-        btn_clr.setIcon(svg_icon("clear", "#8CA398", 13))
-        btn_clr.setIconSize(QSize(13, 13))
-        btn_clr.clicked.connect(lambda: self.log_box.clear())
-        log_hdr.addWidget(lbl_log)
+        self.btn_clr_log = GlowButton("Clear", glow_color="#8CA398")
+        self.btn_clr_log.setObjectName("SmallChipBtn")
+        self.btn_clr_log.setIcon(svg_icon("clear", "#8CA398", 13))
+        self.btn_clr_log.setIconSize(QSize(13, 13))
+        self.btn_clr_log.clicked.connect(lambda: self.log_box.clear())
+        log_hdr.addWidget(self.lbl_log_title)
         log_hdr.addStretch(1)
         log_hdr.addWidget(self.btn_copy_log)
-        log_hdr.addWidget(btn_clr)
+        log_hdr.addWidget(self.btn_clr_log)
         sidebar_lay.addLayout(log_hdr)
 
         self.log_box = QPlainTextEdit()
@@ -2018,9 +2196,9 @@ class LeafFlasherMainWindow(QMainWindow):
         rl.setSpacing(8)
 
         rtop = QHBoxLayout()
-        rl_title = QLabel("Choose ROM File or Folder")
-        rl_title.setStyleSheet("font-size: 15px; font-weight: 800;")
-        rtop.addWidget(rl_title)
+        self.lbl_rom_card_title = QLabel("Choose ROM File or Folder")
+        self.lbl_rom_card_title.setStyleSheet("font-size: 15px; font-weight: 800;")
+        rtop.addWidget(self.lbl_rom_card_title)
         rtop.addStretch(1)
         self.btn_rom_files = GlowButton("Files (0)")
         self.btn_rom_files.setObjectName("RomFilesBtn")
@@ -2146,9 +2324,9 @@ class LeafFlasherMainWindow(QMainWindow):
         s0l = QVBoxLayout(s0)
         s0l.setContentsMargins(0, 0, 0, 0)
         s0l.setSpacing(8)
-        lbl_ts = QLabel("Target Slot")
-        lbl_ts.setStyleSheet("color: #A5C2B3; font-size: 12px; font-weight: 800;")
-        s0l.addWidget(lbl_ts)
+        self.lbl_slot_hdr = QLabel("Target Slot")
+        self.lbl_slot_hdr.setStyleSheet("color: #A5C2B3; font-size: 12px; font-weight: 800;")
+        s0l.addWidget(self.lbl_slot_hdr)
         slot_row = QHBoxLayout()
         slot_row.setSpacing(10)
         self.btn_wiz_slot_a = OneUiRichChoiceCard(
@@ -2165,9 +2343,9 @@ class LeafFlasherMainWindow(QMainWindow):
             slot_row.addWidget(card_btn, 1)
         s0l.addLayout(slot_row)
 
-        lbl_rb = QLabel("When Flashing Finishes")
-        lbl_rb.setStyleSheet("color: #A5C2B3; font-size: 12px; font-weight: 800; margin-top: 2px;")
-        s0l.addWidget(lbl_rb)
+        self.lbl_reb_hdr = QLabel("When Flashing Finishes")
+        self.lbl_reb_hdr.setStyleSheet("color: #A5C2B3; font-size: 12px; font-weight: 800; margin-top: 2px;")
+        s0l.addWidget(self.lbl_reb_hdr)
         reb_row = QHBoxLayout()
         reb_row.setSpacing(10)
         self.btn_reb_sys = OneUiRichChoiceCard(
@@ -2381,9 +2559,9 @@ class LeafFlasherMainWindow(QMainWindow):
         l1.setSpacing(12)
 
         h1 = QHBoxLayout()
-        t1 = QLabel("Flash One Image")
-        t1.setStyleSheet("font-size: 16px; font-weight: 800;")
-        h1.addWidget(t1)
+        self.lbl_single_title = QLabel("Flash One Image")
+        self.lbl_single_title.setStyleSheet("font-size: 16px; font-weight: 800;")
+        h1.addWidget(self.lbl_single_title)
         h1.addStretch(1)
         h1.addWidget(make_info_btn("Flash One File (.img)", lambda anchor: show_info_popup(
             self, "Flash One File (.img)",
@@ -2441,9 +2619,9 @@ class LeafFlasherMainWindow(QMainWindow):
         l2.setSpacing(12)
 
         h2 = QHBoxLayout()
-        t2 = QLabel("Extract 1 or more img from zip")
-        t2.setStyleSheet("font-size: 16px; font-weight: 800;")
-        h2.addWidget(t2)
+        self.lbl_extract_title = QLabel("Extract 1 or more img from zip")
+        self.lbl_extract_title.setStyleSheet("font-size: 16px; font-weight: 800;")
+        h2.addWidget(self.lbl_extract_title)
         h2.addStretch(1)
         h2.addWidget(make_info_btn("Extract 1 or More .img from ZIP", lambda anchor: show_info_popup(
             self, "Extract 1 or More .img from ZIP",
@@ -2453,9 +2631,9 @@ class LeafFlasherMainWindow(QMainWindow):
         )))
         l2.addLayout(h2)
 
-        sub2 = QLabel("Save boot, init_boot, dtbo… to Downloads/LeafFlasher for KernelSU / Magisk patching")
-        sub2.setStyleSheet("color: #8CA398; font-size: 12px; font-weight: 600;")
-        l2.addWidget(sub2)
+        self.lbl_extract_sub = QLabel("Save boot, init_boot, dtbo… to Downloads/LeafFlasher for KernelSU / Magisk patching")
+        self.lbl_extract_sub.setStyleSheet("color: #8CA398; font-size: 12px; font-weight: 600;")
+        l2.addWidget(self.lbl_extract_sub)
 
         self.btn_pick_zip_ex = GlowButton("  Pick ROM .zip Archive")
         self.btn_pick_zip_ex.setObjectName("ChoiceBtn")
@@ -2484,9 +2662,9 @@ class LeafFlasherMainWindow(QMainWindow):
         l1.setSpacing(12)
 
         h1 = QHBoxLayout()
-        t1 = QLabel("ADB Sideload")
-        t1.setStyleSheet("font-size: 16px; font-weight: 800;")
-        h1.addWidget(t1)
+        self.lbl_sideload_title = QLabel("ADB Sideload")
+        self.lbl_sideload_title.setStyleSheet("font-size: 16px; font-weight: 800;")
+        h1.addWidget(self.lbl_sideload_title)
         h1.addStretch(1)
         h1.addWidget(make_info_btn("ADB Sideload", lambda anchor: show_info_popup(
             self, "ADB Sideload (Recovery ZIP)",
@@ -2507,9 +2685,9 @@ class LeafFlasherMainWindow(QMainWindow):
         self.btn_pick_sl.clicked.connect(self._pick_sideload_zip)
         l1.addWidget(self.btn_pick_sl)
 
-        q_lbl = QLabel("Quick Recovery Actions")
-        q_lbl.setStyleSheet("font-size: 13px; font-weight: 700; color: #9BB0A5;")
-        l1.addWidget(q_lbl)
+        self.lbl_quick_rec = QLabel("Quick Recovery Actions")
+        self.lbl_quick_rec.setStyleSheet("font-size: 13px; font-weight: 700; color: #9BB0A5;")
+        l1.addWidget(self.lbl_quick_rec)
 
         self.adb_quick_btns = []
         qrow = QHBoxLayout()
@@ -2560,11 +2738,11 @@ class LeafFlasherMainWindow(QMainWindow):
         h1 = QHBoxLayout()
         ic1 = QLabel()
         ic1.setPixmap(svg_icon("terminal", "#1ED484", 18).pixmap(18, 18))
-        t1 = QLabel("Command Runner")
-        t1.setStyleSheet("font-size: 16px; font-weight: 800;")
+        self.lbl_cmd_title = QLabel("Command Runner")
+        self.lbl_cmd_title.setStyleSheet("font-size: 16px; font-weight: 800;")
         h1.addWidget(ic1)
         h1.addSpacing(6)
-        h1.addWidget(t1)
+        h1.addWidget(self.lbl_cmd_title)
         h1.addStretch(1)
         self.btn_cmd_clear = GlowButton("Clear", glow_color="#8CA398")
         self.btn_cmd_clear.setObjectName("SmallChipBtn")
@@ -2642,11 +2820,11 @@ class LeafFlasherMainWindow(QMainWindow):
         h2 = QHBoxLayout()
         ic2 = QLabel()
         ic2.setPixmap(svg_icon("reboot", "#1ED484", 18).pixmap(18, 18))
-        t2 = QLabel("Reboot Controls")
-        t2.setStyleSheet("font-size: 16px; font-weight: 800;")
+        self.lbl_reboot_ctrl_title = QLabel("Reboot Controls")
+        self.lbl_reboot_ctrl_title.setStyleSheet("font-size: 16px; font-weight: 800;")
         h2.addWidget(ic2)
         h2.addSpacing(6)
-        h2.addWidget(t2)
+        h2.addWidget(self.lbl_reboot_ctrl_title)
         h2.addStretch(1)
         l2.addLayout(h2)
         self.tools_reboot_btns = []
@@ -2673,11 +2851,11 @@ class LeafFlasherMainWindow(QMainWindow):
         h3 = QHBoxLayout()
         ic3 = QLabel()
         ic3.setPixmap(svg_icon("swap", "#1ED484", 18).pixmap(18, 18))
-        t3 = QLabel("Set Active Slot")
-        t3.setStyleSheet("font-size: 16px; font-weight: 800;")
+        self.lbl_slot_ctrl_title = QLabel("Set Active Slot")
+        self.lbl_slot_ctrl_title.setStyleSheet("font-size: 16px; font-weight: 800;")
         h3.addWidget(ic3)
         h3.addSpacing(6)
-        h3.addWidget(t3)
+        h3.addWidget(self.lbl_slot_ctrl_title)
         h3.addStretch(1)
         h3.addWidget(make_info_btn("Set Active Slot", lambda anchor: show_info_popup(
             self, "Switch Active Slot (A or B)",
@@ -2705,11 +2883,11 @@ class LeafFlasherMainWindow(QMainWindow):
         h4 = QHBoxLayout()
         ic4 = QLabel()
         ic4.setPixmap(svg_icon("warning", "#EF4444", 18).pixmap(18, 18))
-        t4 = QLabel("Format Data")
-        t4.setStyleSheet("font-size: 16px; font-weight: 800; color: #FCA5A5;")
+        self.lbl_format_title = QLabel("Format Data")
+        self.lbl_format_title.setStyleSheet("font-size: 16px; font-weight: 800; color: #FCA5A5;")
         h4.addWidget(ic4)
         h4.addSpacing(6)
-        h4.addWidget(t4)
+        h4.addWidget(self.lbl_format_title)
         h4.addStretch(1)
         h4.addWidget(make_info_btn("Format Data", lambda anchor: show_info_popup(
             self, "Format Data (Full Erase)",
@@ -2717,9 +2895,9 @@ class LeafFlasherMainWindow(QMainWindow):
             "Runs immediately when clicked and cannot be undone.", caution=True, anchor=anchor
         )))
         l4.addLayout(h4)
-        sub4 = QLabel("Erases all files, apps & lock data")
-        sub4.setStyleSheet("color: #FCA5A5; font-size: 12px; font-weight: 600;")
-        l4.addWidget(sub4)
+        self.lbl_format_sub = QLabel("Erases all files, apps & lock data")
+        self.lbl_format_sub.setStyleSheet("color: #FCA5A5; font-size: 12px; font-weight: 600;")
+        l4.addWidget(self.lbl_format_sub)
         self.btn_format_userdata = GlowButton("Format Userdata", glow_color="#EF4444")
         self.btn_format_userdata.setObjectName("PillDanger")
         self.btn_format_userdata.clicked.connect(self._format_userdata)
@@ -2830,29 +3008,33 @@ class LeafFlasherMainWindow(QMainWindow):
         self.current_info = info
         if mode == DeviceMode.BOOTLOADER:
             self.status_card.setObjectName("StatusCardGreen")
-            self.lbl_dev_title.setText("Bootloader Ready")
+            self.lbl_dev_title.setText(tr("status_bootloader_ready", "Bootloader Ready"))
             slot = f" • Slot {info.current_slot.upper()}" if info and info.current_slot else ""
             self.lbl_dev_sub.setText(f"{info.product if info else 'Connected over USB'}{slot}")
         elif mode == DeviceMode.FASTBOOTD:
             self.status_card.setObjectName("StatusCardGreen")
-            self.lbl_dev_title.setText("Fastbootd Ready")
+            self.lbl_dev_title.setText(tr("status_fastbootd_ready", "Fastbootd Ready"))
             self.lbl_dev_sub.setText(f"{info.product if info else 'FastbootD'} • Dynamic Partitions")
         elif mode == DeviceMode.ADB_SIDELOAD:
             self.status_card.setObjectName("StatusCardCyan")
-            self.lbl_dev_title.setText("ADB Sideload Ready")
-            self.lbl_dev_sub.setText("Ready to sideload ZIP packages")
+            self.lbl_dev_title.setText(tr("status_sideload_ready", "ADB Sideload Ready"))
+            self.lbl_dev_sub.setText(tr("sub_ready_sideload", "Ready to sideload ZIP packages"))
         elif mode == DeviceMode.RECONNECTING:
             self.status_card.setObjectName("StatusCardAmber")
-            self.lbl_dev_title.setText("Reconnecting…")
-            self.lbl_dev_sub.setText(info.product if info else "Switching Fastboot mode…")
+            self.lbl_dev_title.setText(tr("status_reconnecting", "Reconnecting…"))
+            self.lbl_dev_sub.setText(info.product if info else tr("sub_waiting_reconnect", "Switching Fastboot mode…"))
         elif mode in (DeviceMode.ADB, DeviceMode.ADB_RECOVERY):
             self.status_card.setObjectName("StatusCardGreen")
-            self.lbl_dev_title.setText("Recovery ADB Ready" if mode == DeviceMode.ADB_RECOVERY else "ADB Connected")
-            self.lbl_dev_sub.setText(info.product if info else "ADB device ready")
+            self.lbl_dev_title.setText(
+                tr("status_recovery_adb_ready", "Recovery ADB Ready")
+                if mode == DeviceMode.ADB_RECOVERY
+                else tr("status_adb_connected", "ADB Connected")
+            )
+            self.lbl_dev_sub.setText(info.product if info else tr("sub_adb_device_ready", "ADB device ready"))
         else:
             self.status_card.setObjectName("StatusCardRed")
-            self.lbl_dev_title.setText("No Phone Connected")
-            hint = info.product if info and info.product != "Unknown" else "Plug in Fastboot or Recovery Sideload cable"
+            self.lbl_dev_title.setText(tr("status_no_phone", "No Phone Connected"))
+            hint = info.product if info and info.product != "Unknown" else tr("sub_plug_cable", "Plug in Fastboot or Recovery Sideload cable")
             self.lbl_dev_sub.setText(hint)
         self.status_card.update()
         self._pulse_status_dot()
@@ -2884,6 +3066,7 @@ class LeafFlasherMainWindow(QMainWindow):
             os.path.expanduser("~"), "Downloads", "LeafFlasher",
             "unpacked_" + os.path.splitext(os.path.basename(p))[0][:40]
         )
+        self.rom_unpacked_dir = out_dir
 
         def run():
             try:
@@ -2901,6 +3084,7 @@ class LeafFlasherMainWindow(QMainWindow):
     def _pick_rom_folder(self):
         d = QFileDialog.getExistingDirectory(self, "Select Extracted ROM Folder")
         if d:
+            self.rom_unpacked_dir = ""
             self._dismiss_workspace_banner()
             self._on_rom_indexed(d, index_rom_folder(d))
 
@@ -3282,20 +3466,26 @@ class LeafFlasherMainWindow(QMainWindow):
 
     def _refresh_wizard_ui(self):
         titles = [
-            "Where to install & restart",
-            "Erase your old apps & data?",
-            "Add or swap any .img files?",
-            "Disable dm-verity Verification?",
-            "Check Your Choices",
+            tr("ui_where_to_install_restart", "Where to install & restart"),
+            tr("ui_erase_your_old_apps_data", "Erase your old apps & data?"),
+            tr("ui_add_or_swap_any_img_files", "Add or swap any .img files?"),
+            tr("ui_disable_dm_verity_verification", "Disable dm-verity Verification?"),
+            tr("ui_check_your_choices", "Check Your Choices"),
         ]
         badges = [
-            "STEP 1 OF 4  •  BOOT & RESTART",
-            "STEP 2 OF 4  •  WIPE DATA",
-            "STEP 3 OF 4  •  EXTRA FILES",
-            "STEP 4 OF 4  •  DM-VERITY",
-            "STEP 5  •  FINAL SUMMARY",
+            "STEP 1 OF 4  •  " + tr("ui_boot_restart", "Boot & Restart").upper(),
+            "STEP 2 OF 4  •  " + tr("ui_erase_data", "Erase Data").upper(),
+            "STEP 3 OF 4  •  " + tr("ui_extra_files", "Extra Files").upper(),
+            "STEP 4 OF 4  •  " + tr("ui_dm_verity", "dm-verity").upper(),
+            "STEP 5  •  " + tr("pc_step_strip_summary", "Summary").upper(),
         ]
-        step_names = ("Boot", "Wipe", "Files", "Verity", "Summary")
+        step_names = (
+            tr("pc_step_strip_boot", "Boot"),
+            tr("pc_step_strip_wipe", "Wipe"),
+            tr("pc_step_strip_files", "Files"),
+            tr("pc_step_strip_verity", "Verity"),
+            tr("pc_step_strip_summary", "Summary"),
+        )
         self.lbl_wiz_badge.setText(badges[self.wizard_step])
         self.lbl_wiz_title.setText(titles[self.wizard_step])
 
@@ -3353,9 +3543,11 @@ class LeafFlasherMainWindow(QMainWindow):
             b.setSelected(self.plan_opts.slot_mode == m)
         for m, b in (("system", self.btn_reb_sys), ("bootloader", self.btn_reb_bl), ("stay", self.btn_reb_stay)):
             b.setSelected(self.plan_opts.reboot_after == m)
-        reb_lbl = {"system": "Restart Phone", "bootloader": "Reboot Bootloader", "stay": "Stay Here"}.get(
-            self.plan_opts.reboot_after, self.plan_opts.reboot_after
-        )
+        reb_lbl = {
+            "system": tr("ui_restart_phone", "Restart Phone"),
+            "bootloader": tr("ui_back_to_fastboot", "Reboot Bootloader"),
+            "stay": tr("ui_stay_here", "Stay Here"),
+        }.get(self.plan_opts.reboot_after, self.plan_opts.reboot_after)
         self.lbl_wiz_preview_s0.setText(f"Selected right now:  Slot {self.plan_opts.slot_mode.upper()}  •  {reb_lbl}")
 
         self.btn_wipe_yes.setSelected(self.plan_opts.wipe_data)
@@ -3384,26 +3576,28 @@ class LeafFlasherMainWindow(QMainWindow):
             else "Selected right now:  Keep default Verified Boot enabled"
         )
 
-        self.sum_btns[0].setTitle("Boot & Restart")
+        self.sum_btns[0].setTitle(tr("ui_boot_restart", "Boot & Restart"))
         self.sum_btns[0].setSubtitle(f"Target Slot {self.plan_opts.slot_mode.upper()} • {reb_lbl}")
         self.sum_btns[0].setTag(f"SLOT {self.plan_opts.slot_mode.upper()}")
         self.sum_btns[0].setTheme("#1ED484", "#123022")
 
-        self.sum_btns[1].setTitle("Erase Data")
+        self.sum_btns[1].setTitle(tr("ui_erase_data", "Erase Data"))
         self.sum_btns[1].setSubtitle("Formats userdata + metadata" if self.plan_opts.wipe_data else "Keeps apps, photos & data")
         self.sum_btns[1].setTag("CLEAN" if self.plan_opts.wipe_data else "DIRTY")
         self.sum_btns[1].setTheme("#EF4444" if self.plan_opts.wipe_data else "#1ED484", "#281217" if self.plan_opts.wipe_data else "#123022")
 
-        self.sum_btns[2].setTitle("Extra Files")
+        self.sum_btns[2].setTitle(tr("ui_extra_files", "Extra Files"))
         self.sum_btns[2].setSubtitle(
             f"{len(self.plan_opts.extra_files)} custom override(s) attached" if has_extra else "Using stock verified ROM images"
         )
         self.sum_btns[2].setTag(f"{len(self.plan_opts.extra_files)} FILE(S)" if has_extra else "STOCK")
         self.sum_btns[2].setTheme("#38BDF8" if has_extra else "#1ED484", "#112430" if has_extra else "#123022")
 
-        self.sum_btns[3].setTitle("dm-verity")
+        self.sum_btns[3].setTitle(tr("ui_dm_verity", "dm-verity"))
         self.sum_btns[3].setSubtitle(
-            "Verification disabled (Port/GSI)" if self.plan_opts.disable_verity else "Standard Verified Boot active"
+            "Verification disabled (Port/GSI)"
+            if self.plan_opts.disable_verity
+            else "Standard Verified Boot active"
         )
         self.sum_btns[3].setTag("DISABLED" if self.plan_opts.disable_verity else "DEFAULT")
         self.sum_btns[3].setTheme("#F59E0B" if self.plan_opts.disable_verity else "#1ED484", "#291E0B" if self.plan_opts.disable_verity else "#123022")
@@ -3936,13 +4130,157 @@ class LeafFlasherMainWindow(QMainWindow):
         self._run_custom_command()
 
     def _format_userdata(self):
-        if QMessageBox.warning(
-            self, "Format Data",
+        if show_confirm_popup(
+            self,
+            tr("ui_format_data", "Format Data"),
             "This immediately erases all user data, apps, and internal storage on the connected phone. Continue?",
-            QMessageBox.Yes | QMessageBox.No,
-        ) == QMessageBox.Yes:
+            yes_text=tr("pc_format_userdata", "Format Userdata"),
+            no_text=tr("action_cancel", "Cancel"),
+            caution=True,
+            yes_glow="#EF4444",
+            anchor=self.btn_format_userdata,
+        ):
             self.cmd_input.setText("-w")
             self._run_custom_command()
+
+    def _open_language_picker(self, anchor=None):
+        chosen = show_language_picker(self, anchor=anchor)
+        if chosen:
+            set_language(chosen)
+            self._retranslate_ui()
+            meta = get_language_meta(chosen)
+            self.signals.log.emit(f"🍃 {tr('pc_language', 'Language')}: {meta['native']} ({chosen})")
+
+    def _retranslate_ui(self):
+        self.setLayoutDirection(Qt.RightToLeft if is_rtl() else Qt.LeftToRight)
+        self.btn_lang.setToolTip(tr("pc_select_language", "Choose App Language"))
+
+        nav_keys = ("tab_flasher", "tab_partition", "tab_sideload", "tab_tools")
+        nav_defaults = ("Flasher", "Partition", "Sideload", "Tools")
+        for btn, k, d in zip(self.nav_btns, nav_keys, nav_defaults):
+            btn.setText(f"   {tr(k, d)}")
+
+        self.lbl_log_title.setText(tr("ui_leaves_log", "Leaves Log"))
+        self.btn_copy_log.setText(tr("pc_copy", "Copy"))
+        self.btn_clr_log.setText(tr("pc_clear", "Clear"))
+
+        self.lbl_rom_card_title.setText(tr("ui_choose_rom_file_or_folder", "Choose ROM File or Folder"))
+        if not self.rom_items:
+            self.lbl_rom_path.setText(tr("ui_pick_a_rom_zip_or_an_extracted_folder", "Pick a ROM .zip, payload.bin, or an extracted folder"))
+            self.btn_rom_files.setText(f"{tr('ui_files', 'Files')} (0)")
+        else:
+            self.btn_rom_files.setText(f"{tr('ui_files', 'Files')} ({len(self.rom_items)})")
+        self.btn_pick_rom_zip.setText(tr("pc_rom_zip_btn", "ROM .zip / payload.bin"))
+        self.btn_pick_rom_dir.setText(tr("ui_rom_folder", "ROM Folder"))
+
+        self.lbl_slot_hdr.setText(tr("ui_target_slot", "Target Slot"))
+        self.lbl_reb_hdr.setText(tr("ui_when_flashing_finishes", "When Flashing Finishes"))
+        self.btn_reb_sys.setTitle(tr("ui_restart_phone", "Restart Phone"))
+        self.btn_reb_sys.setSubtitle(tr("ui_turn_phone_back_on", "Boot straight into Android"))
+        self.btn_reb_bl.setTitle(tr("ui_bootloader", "Bootloader"))
+        self.btn_reb_bl.setSubtitle(tr("ui_back_to_fastboot", "Reboot back into fastboot"))
+        self.btn_reb_stay.setTitle(tr("ui_stay_here", "Stay Here"))
+        self.btn_reb_stay.setSubtitle(tr("ui_do_not_auto_restart", "Keep device in current mode"))
+
+        self.btn_wipe_yes.setTitle(tr("ui_yes_clean_flash", "Yes • Clean Flash"))
+        self.btn_wipe_yes.setSubtitle(tr("ui_erases_all_apps_accounts_photos_internal_s", "Erases apps, accounts, photos & internal storage"))
+        self.btn_wipe_no.setTitle(tr("ui_no_dirty_flash", "No • Dirty Flash"))
+        self.btn_wipe_no.setSubtitle(tr("ui_keeps_existing_apps_photos_user_logins_saf", "Keeps existing apps, photos & user logins safe"))
+
+        self.btn_add_extra_ex.setTitle(tr("ui_pick_img_files", "+ Pick .img Files"))
+        self.btn_add_extra_ex.setSubtitle(tr("ui_attach_super_empty_img_rooted_boot_init_bo", "Attach super_empty.img, rooted boot / init_boot & more"))
+        self.btn_clr_extra_ex.setTitle(tr("ui_no_keep_default", "No • Keep Default"))
+        self.btn_clr_extra_ex.setSubtitle(tr("ui_just_install_the_normal_files_that_came_in", "Use the normal images that came in the ROM"))
+
+        self.btn_verity_yes.setTitle(tr("ui_yes", "Yes"))
+        self.btn_verity_yes.setSubtitle(tr("ui_disables_dm_verity_vbmeta_verification_for", "Disables dm-verity & vbmeta verification for custom ports"))
+        self.btn_verity_no.setTitle(tr("ui_keep_default", "Keep Default"))
+        self.btn_verity_no.setSubtitle(tr("ui_keeps_normal_official_dm_verity_verificati", "Keeps normal official dm-verity verification active"))
+
+        self.btn_wiz_back.setText(tr("action_back", "Back"))
+        self.btn_wiz_next.setText(tr("action_continue", "Continue"))
+        self.btn_start_flash.setText(tr("action_start_flashing", "Start Flashing"))
+        self.btn_pause_flash.setText(tr("action_resume", "Resume") if self.is_paused else tr("action_pause", "Pause"))
+        self.btn_cancel_flash.setText(tr("action_cancel", "Cancel"))
+
+        self.lbl_single_title.setText(tr("ui_flash_one_image", "Flash One Image"))
+        self.btn_pick_img.setText("  " + tr("pc_pick_img_file", "Pick .img File"))
+        self.btn_chg_part.setText(tr("action_change", "Change"))
+        self.btn_flash_single.setText(tr("pc_flash_partition", "Flash Partition"))
+        self.lbl_extract_title.setText(tr("ui_extract_1_or_more_img_from_zip", "Extract 1 or more img from zip"))
+        self.btn_pick_zip_ex.setText("  " + tr("ui_pick_rom_zip_archive", "Pick ROM .zip Archive"))
+
+        self.lbl_sideload_title.setText(tr("ui_adb_sideload", "ADB Sideload"))
+        self.btn_pick_sl.setText("  " + tr("pc_pick_zip_package", "Pick .zip Package"))
+        self.lbl_quick_rec.setText(tr("ui_quick_recovery_actions", "Quick Recovery Actions"))
+        quick_keys = ("ui_enter_sideload", "ui_reboot_recovery", "ui_reboot_system")
+        quick_defs = ("Enter Sideload", "Reboot Recovery", "Reboot System")
+        for b, k, d in zip(self.adb_quick_btns, quick_keys, quick_defs):
+            b.setText(tr(k, d))
+        self.btn_start_sideload.setText(tr("pc_start_sideload", "Start ADB Sideload"))
+
+        self.lbl_cmd_title.setText(tr("ui_command_runner", "Command Runner"))
+        self.btn_cmd_clear.setText(tr("pc_clear", "Clear"))
+        self.btn_cmd_run.setText(" " + tr("pc_run", "Run"))
+        self.lbl_reboot_ctrl_title.setText(tr("ui_reboot_controls", "Reboot Controls"))
+        reb_keys = ("ui_reboot_system", "ui_bootloader", "ui_fastbootd", "ui_recovery")
+        reb_defs = ("Reboot System", "Bootloader", "Fastbootd", "Recovery")
+        for b, k, d in zip(self.tools_reboot_btns, reb_keys, reb_defs):
+            b.setText(tr(k, d))
+        self.lbl_slot_ctrl_title.setText(tr("ui_set_active_slot", "Set Active Slot"))
+        self.lbl_format_title.setText(tr("ui_format_data", "Format Data"))
+        self.lbl_format_sub.setText(tr("ui_erases_all_files_apps_lock_data", "Erases all files, apps & lock data"))
+        self.btn_format_userdata.setText(tr("pc_format_userdata", "Format Userdata"))
+
+        self._update_status_card(self.current_mode, self.current_info)
+        self._refresh_wizard_ui()
+
+    def _reset_unpacked_rom_state(self):
+        self.rom_items = []
+        self.rom_source_path = ""
+        self.rom_unpacked_dir = ""
+        self.lbl_rom_verified.setVisible(False)
+        self.lbl_rom_path.setVisible(True)
+        self.lbl_rom_path.setText(tr("ui_pick_a_rom_zip_or_an_extracted_folder", "Pick a ROM .zip, payload.bin, or an extracted folder"))
+        self.btn_rom_files.setText(f"{tr('ui_files', 'Files')} (0)")
+        self.btn_rom_files.setIcon(svg_icon("factcheck", "#8CA398", 15))
+        self.btn_rom_files.setProperty("ready", False)
+        self.btn_rom_files.setEnabled(False)
+        self.btn_rom_files.update()
+        self._refresh_wizard_ui()
+
+    def _offer_cleanup_unpacked_dir(self):
+        target_dir = self.rom_unpacked_dir
+        if not target_dir or not os.path.isdir(target_dir):
+            return
+        size_str = format_bytes(dir_size_bytes(target_dir))
+        confirmed = show_confirm_popup(
+            self,
+            tr("pc_clean_title", "Clean Unpacked Storage?"),
+            tr(
+                "pc_clean_body",
+                "Flashing finished cleanly!\n\nUnpacked work folder:\n{path}\nStorage used: {size}\n\nDelete these unpacked temporary files to free space on your PC?",
+                path=target_dir,
+                size=size_str,
+            ),
+            yes_text=tr("pc_clean_delete", "Clean Storage"),
+            no_text=tr("pc_clean_keep", "Keep Files"),
+            caution=False,
+            yes_glow="#1ED484",
+        )
+        if confirmed:
+            try:
+                shutil.rmtree(target_dir)
+                self._reset_unpacked_rom_state()
+                cleaned_msg = tr("pc_clean_done", "Cleaned unpacked work directory ({size} freed)", size=size_str)
+                self._show_workspace_banner(True, cleaned_msg)
+                self.signals.log.emit("✓ " + cleaned_msg)
+            except Exception as exc:
+                self.signals.log.emit(f"✗ Cleanup error: {exc}")
+        else:
+            self.signals.log.emit(
+                "🍃 " + tr("pc_clean_kept", "Kept unpacked files in {name}", name=os.path.basename(target_dir))
+            )
 
     def _on_task_finished(self, name: str, ok: bool, msg: str):
         self.busy_usb = False
@@ -3955,8 +4293,9 @@ class LeafFlasherMainWindow(QMainWindow):
         for row_w, _, _, _ in self.unpack_worker_rows:
             row_w.setVisible(False)
         if name == "unpack" and not ok:
+            self.rom_unpacked_dir = ""
             self.lbl_rom_path.setVisible(True)
-            self.lbl_rom_path.setText("Pick a ROM .zip, payload.bin, or an extracted folder")
+            self.lbl_rom_path.setText(tr("ui_pick_a_rom_zip_or_an_extracted_folder", "Pick a ROM .zip, payload.bin, or an extracted folder"))
         if not ok:
             self._set_pbar_failed(self.pbar_flash, True)
             self._set_pbar_failed(self.pbar_flash_file, True)
@@ -3973,6 +4312,8 @@ class LeafFlasherMainWindow(QMainWindow):
             msg,
             caution=not ok,
         )
+        if name == "rom_flash" and ok:
+            self._offer_cleanup_unpacked_dir()
 
     def _show_tour(self, anchor=None):
         show_info_popup(
@@ -3997,10 +4338,12 @@ def main():
     app = QApplication(sys.argv)
     ico_path = resource_path(os.path.join("assets", "icon.ico"))
     png_path = resource_path(os.path.join("assets", "icon.png"))
-    if os.path.exists(ico_path):
-        app.setWindowIcon(QIcon(ico_path))
-    elif os.path.exists(png_path):
-        app.setWindowIcon(QIcon(png_path))
+    primary_icon = ico_path if sys.platform == "win32" else png_path
+    fallback_icon = png_path if sys.platform == "win32" else ico_path
+    if os.path.exists(primary_icon):
+        app.setWindowIcon(QIcon(primary_icon))
+    elif os.path.exists(fallback_icon):
+        app.setWindowIcon(QIcon(fallback_icon))
     load_app_fonts(app)
     app.setStyleSheet(ONEUI_STYLESHEET)
     win = LeafFlasherMainWindow()
