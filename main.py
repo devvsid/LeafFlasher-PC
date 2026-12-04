@@ -74,6 +74,8 @@ from flash_engine import (
     merge_rom_items_with_overrides,
     plan_rom_flash_steps,
 )
+import driver_check
+import log_grabber
 from payload_dumper import (
     ZipPartitionEntry,
     extract_full_rom_zip,
@@ -1297,6 +1299,8 @@ def svg_icon(name: str, color: str = "#8BD8B5", size: int = 18) -> QIcon:
 class UiSignals(QObject):
     log = Signal(str)
     status_changed = Signal(object, object)
+    driver_health = Signal(object)
+    logs_progress = Signal(str, int)
     extract_progress = Signal(object, object, float, str)
     flash_progress = Signal(int, int, str, object, object, float)
     single_progress = Signal(object, object, float)
@@ -1873,8 +1877,13 @@ class LeafFlasherMainWindow(QMainWindow):
         self.single_img_path = ""
         self.single_target_part = "boot"
         self.sideload_zip_path = ""
+        self._last_driver_report = None
+        self._last_log_file = ""
+        self._has_user_logs = False
+        self._did_startup_fade = False
 
         self._dot_phase = False
+        self.setWindowOpacity(0.0)
         self._build_ui()
         self._retranslate_ui()
         self._connect_signals()
@@ -1887,7 +1896,7 @@ class LeafFlasherMainWindow(QMainWindow):
         self.usb_timer = QTimer(self)
         self.usb_timer.timeout.connect(self._poll_usb_async)
         self.usb_timer.start(2200)
-        self._poll_usb_async()
+        QTimer.singleShot(140, self._poll_usb_async)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1900,6 +1909,29 @@ class LeafFlasherMainWindow(QMainWindow):
             if self.size() != avail.size() or self.pos() != avail.topLeft():
                 self.setFixedSize(avail.width(), avail.height())
                 self.move(avail.topLeft())
+        if not self._did_startup_fade:
+            self._did_startup_fade = True
+            self._fade_anim = QPropertyAnimation(self, b"windowOpacity", self)
+            self._fade_anim.setDuration(180)
+            self._fade_anim.setStartValue(0.0)
+            self._fade_anim.setEndValue(1.0)
+            self._fade_anim.setEasingCurve(QEasingCurve.OutCubic)
+            self._fade_anim.start()
+
+    def closeEvent(self, event):
+        self.is_cancelled = True
+        try:
+            self._dot_timer.stop()
+            self.usb_timer.stop()
+        except Exception:
+            pass
+        p = self._active_proc[0] if self._active_proc else None
+        if p is not None and p.poll() is None:
+            try:
+                p.terminate()
+            except Exception:
+                pass
+        super().closeEvent(event)
 
     def paintEvent(self, event):
         # Multi-stop AMOLED gradient matching Android Leaf Flasher Color.kt
@@ -1928,7 +1960,7 @@ class LeafFlasherMainWindow(QMainWindow):
         self._dot_phase = not self._dot_phase
         if self.current_mode == DeviceMode.DISCONNECTED:
             self.status_dot.setStyleSheet(f"font-size: 14px; color: {'#EF4444' if self._dot_phase else '#7F1D1D'};")
-        elif self.current_mode == DeviceMode.RECONNECTING:
+        elif self.current_mode in (DeviceMode.RECONNECTING, DeviceMode.ADB_UNAUTHORIZED):
             self.status_dot.setStyleSheet(f"font-size: 14px; color: {'#F59E0B' if self._dot_phase else '#FCD34D'};")
         elif self.current_mode == DeviceMode.ADB_SIDELOAD:
             self.status_dot.setStyleSheet(f"font-size: 14px; color: {'#38BDF8' if self._dot_phase else '#7DD3FC'};")
@@ -2035,6 +2067,14 @@ class LeafFlasherMainWindow(QMainWindow):
         sc_lay.addLayout(sc_txt, 1)
         sidebar_lay.addWidget(self.status_card)
 
+        self.btn_fix_driver = GlowButton("Fix USB Driver", glow_color="#F59E0B")
+        self.btn_fix_driver.setObjectName("ChoiceBtn")
+        self.btn_fix_driver.setIcon(svg_icon("warning", "#FCD34D", 16))
+        self.btn_fix_driver.setIconSize(QSize(16, 16))
+        self.btn_fix_driver.setVisible(False)
+        self.btn_fix_driver.clicked.connect(self._fix_usb_driver)
+        sidebar_lay.addWidget(self.btn_fix_driver)
+
         # OneUI Navigation Bubbles (crisp larger icons + clean tab names)
         nd_lay = QVBoxLayout()
         nd_lay.setContentsMargins(0, 0, 0, 0)
@@ -2086,7 +2126,7 @@ class LeafFlasherMainWindow(QMainWindow):
         self.log_box.setObjectName("LogConsole")
         self.log_box.setReadOnly(True)
         self.log_box.setLineWrapMode(QPlainTextEdit.NoWrap)
-        self.log_box.appendPlainText("🍃 Ready — connect phone in Fastboot or Sideload mode.")
+        self.log_box.setPlainText(tr("pc_ready_log", "🍃 Ready — connect phone in Fastboot, Recovery, OS ADB, or Sideload mode."))
         sidebar_lay.addWidget(self.log_box, 1)
 
         outer_lay.addWidget(sidebar_frame, 3)
@@ -2943,6 +2983,66 @@ class LeafFlasherMainWindow(QMainWindow):
         self.btn_format_userdata.setObjectName("PillDanger")
         self.btn_format_userdata.clicked.connect(self._format_userdata)
         l4.addWidget(self.btn_format_userdata)
+
+        # Card 5: Grab Device Logs (OS ADB, Recovery ADB, Bootloader & FastbootD)
+        c5 = OneUiBubbleFrame("OneUiCard")
+        l5 = QVBoxLayout(c5)
+        l5.setContentsMargins(20, 18, 20, 18)
+        l5.setSpacing(12)
+        h5 = QHBoxLayout()
+        ic5 = QLabel()
+        ic5.setPixmap(svg_icon("save", "#1ED484", 18).pixmap(18, 18))
+        self.lbl_grab_logs_title = QLabel("Grab Device Logs")
+        self.lbl_grab_logs_title.setStyleSheet("font-size: 16px; font-weight: 800;")
+        h5.addWidget(ic5)
+        h5.addSpacing(6)
+        h5.addWidget(self.lbl_grab_logs_title)
+        h5.addStretch(1)
+        h5.addWidget(make_info_btn("Grab Device Logs", lambda anchor: show_info_popup(
+            self,
+            tr("pc_grab_logs_title", "Grab Device Logs"),
+            tr("pc_grab_logs_info_body", "Collects Android OS logcat, kernel dmesg, pstore/last_kmsg crash logs, recovery logs (/tmp/recovery.log, /cache/recovery/last_log), fastboot getvar all, and USB driver diagnostics into Downloads/LeafFlasher/logs."),
+            tr("pc_grab_logs_info_tip", "Works in OS ADB, Recovery ADB, Bootloader, and FastbootD mode. Share the saved .txt file when reporting an issue."),
+            anchor=anchor
+        )))
+        l5.addLayout(h5)
+        self.lbl_grab_logs_sub = QLabel("Capture dmesg, logcat, recovery.log, pstore & fastboot getvar across OS ADB, Recovery, Bootloader & FastbootD")
+        self.lbl_grab_logs_sub.setWordWrap(True)
+        self.lbl_grab_logs_sub.setStyleSheet("color: #9BB0A5; font-size: 12px; font-weight: 600;")
+        l5.addWidget(self.lbl_grab_logs_sub)
+
+        self.logs_prog_wrap = QWidget()
+        self.logs_prog_wrap.setVisible(False)
+        lp_lay = QVBoxLayout(self.logs_prog_wrap)
+        lp_lay.setContentsMargins(0, 0, 0, 0)
+        lp_lay.setSpacing(6)
+        lp_hdr, self.lbl_logs_prog, self.lbl_logs_pct = make_prog_header("Capturing logs…", "#4ADE80", "#F2F7F4", left_px=12)
+        self.pbar_logs = PillProgressBar(height_px=9)
+        lp_lay.addLayout(lp_hdr)
+        lp_lay.addWidget(self.pbar_logs)
+        l5.addWidget(self.logs_prog_wrap)
+
+        l5_btns = QHBoxLayout()
+        l5_btns.setSpacing(10)
+        self.btn_grab_logs = GlowButton("Grab Device Logs", glow_color="#1ED484")
+        self.btn_grab_logs.setObjectName("PillPrimary")
+        self.btn_grab_logs.setIcon(svg_icon("save", "#042218", 16))
+        self.btn_grab_logs.setIconSize(QSize(16, 16))
+        self.btn_grab_logs.clicked.connect(self._start_grab_logs)
+        self.btn_cancel_logs = GlowButton("Cancel", glow_color="#EF4444")
+        self.btn_cancel_logs.setObjectName("PillDanger")
+        self.btn_cancel_logs.setVisible(False)
+        self.btn_cancel_logs.clicked.connect(self._cancel_active_task)
+        self.btn_open_logs_dir = GlowButton("Open Folder", glow_color="#8BD8B5")
+        self.btn_open_logs_dir.setObjectName("ChoiceBtn")
+        self.btn_open_logs_dir.setIcon(svg_icon("folder", "#8BD8B5", 16))
+        self.btn_open_logs_dir.setIconSize(QSize(16, 16))
+        self.btn_open_logs_dir.clicked.connect(self._open_logs_folder)
+        l5_btns.addWidget(self.btn_grab_logs, 2)
+        l5_btns.addWidget(self.btn_cancel_logs)
+        l5_btns.addWidget(self.btn_open_logs_dir, 1)
+        l5.addLayout(l5_btns)
+        lay.addWidget(c5)
         lay.addWidget(c4)
 
         lay.addStretch(1)
@@ -2952,6 +3052,8 @@ class LeafFlasherMainWindow(QMainWindow):
     def _connect_signals(self):
         self.signals.log.connect(self._append_log)
         self.signals.status_changed.connect(self._update_status_card)
+        self.signals.driver_health.connect(self._on_driver_health)
+        self.signals.logs_progress.connect(self._on_logs_progress)
         self.signals.rom_indexed.connect(self._on_rom_indexed)
         self.signals.extract_progress.connect(self._on_rom_extract_progress)
         self.signals.flash_progress.connect(self._on_flash_progress)
@@ -2963,13 +3065,14 @@ class LeafFlasherMainWindow(QMainWindow):
 
     def _copy_log_to_clipboard(self):
         QApplication.clipboard().setText(self.log_box.toPlainText())
-        self.btn_copy_log.setText("Copied ✓")
-        QTimer.singleShot(1400, lambda: self.btn_copy_log.setText("Copy"))
+        self.btn_copy_log.setText(tr("pc_copied", "Copied") + " ✓")
+        QTimer.singleShot(1400, lambda: self.btn_copy_log.setText(tr("pc_copy", tr("ui_copy_logs", "Copy"))))
 
     def _set_pbar_failed(self, pbar, failed: bool):
         pbar.setFailed(failed)
 
     def _append_log(self, msg: str):
+        self._has_user_logs = True
         self.log_box.appendPlainText(msg)
         self.log_box.horizontalScrollBar().setValue(0)
         sb = self.log_box.verticalScrollBar()
@@ -2996,7 +3099,9 @@ class LeafFlasherMainWindow(QMainWindow):
                     return
                 self._busy_disconnect_misses = 0
                 mode, info = detect_connected_device()
+                drv_rep = driver_check.check_usb_drivers() if mode == DeviceMode.DISCONNECTED else None
                 self.signals.status_changed.emit(mode, info)
+                self.signals.driver_health.emit(drv_rep)
             except Exception as e:
                 self.signals.status_changed.emit(DeviceMode.DISCONNECTED, DeviceInfo(product=str(e)))
             finally:
@@ -3036,20 +3141,102 @@ class LeafFlasherMainWindow(QMainWindow):
         self.btn_cancel_single.setEnabled(busy)
         self.btn_cancel_sideload.setEnabled(busy)
         self.btn_cmd_cancel.setEnabled(busy)
+        self.btn_cancel_logs.setEnabled(busy)
         for b in (
             self.btn_pick_img, self.btn_chg_part, self.btn_flash_single,
             self.btn_pick_zip_ex, self.btn_pick_sl, self.btn_start_sideload,
             self.btn_cmd_attach, self.btn_cmd_run,
             self.btn_tools_slot_a, self.btn_tools_slot_b, self.btn_format_userdata,
+            self.btn_grab_logs, self.btn_fix_driver,
         ):
             b.setEnabled(not busy)
         self.cmd_input.setEnabled(not busy)
         for b in self.adb_quick_btns + self.tools_reboot_btns:
             b.setEnabled(not busy)
 
+    def _on_driver_health(self, rep):
+        self._last_driver_report = rep
+        if self.current_mode != DeviceMode.DISCONNECTED or rep is None or rep.ok:
+            self.btn_fix_driver.setVisible(False)
+            return
+        if rep.issue_type == "missing_driver":
+            self.status_card.setObjectName("StatusCardAmber")
+            self.lbl_dev_title.setText(tr("pc_driver_check_title", "Windows USB Driver Missing"))
+            self.lbl_dev_sub.setText(
+                tr("pc_driver_missing", "{dev}: Missing WinUSB driver (Code {code})", dev=rep.device_name or "Android USB", code=rep.problem_code)
+            )
+            self.status_card.update()
+            self.btn_fix_driver.setVisible(True)
+        elif rep.issue_type == "mtk_preloader":
+            self.status_card.setObjectName("StatusCardAmber")
+            self.lbl_dev_title.setText(tr("pc_driver_check_title", "MediaTek Preloader USB"))
+            self.lbl_dev_sub.setText(rep.details)
+            self.status_card.update()
+            self.btn_fix_driver.setVisible(False)
+        else:
+            self.btn_fix_driver.setVisible(False)
+
+    def _fix_usb_driver(self):
+        self._dismiss_workspace_banner()
+        self.btn_fix_driver.setEnabled(False)
+        self.signals.log.emit("🍃 Installing Universal Android WinUSB driver (Bootloader / FastbootD / ADB)…")
+
+        def run():
+            ok, msg = driver_check.install_universal_winusb_driver()
+            self.signals.task_finished.emit("driver_fix", ok, msg)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _open_logs_folder(self):
+        folder = log_grabber.get_logs_output_dir()
+        if sys.platform == "win32":
+            os.startfile(folder)
+        else:
+            import subprocess
+            subprocess.Popen(["xdg-open", folder])
+
+    def _on_logs_progress(self, label: str, pct: int):
+        self.pbar_logs.setValue(max(0, min(100, pct)))
+        self.lbl_logs_prog.setText(label)
+        self.lbl_logs_pct.setText(f"{max(0, min(100, pct))}%")
+
+    def _start_grab_logs(self):
+        self._dismiss_workspace_banner()
+        self.busy_usb = True
+        self.is_cancelled = False
+        self.logs_prog_wrap.setVisible(True)
+        self.btn_cancel_logs.setVisible(True)
+        self._set_pbar_failed(self.pbar_logs, False)
+        self.pbar_logs.setValue(0)
+        self.lbl_logs_prog.setText(tr("pc_grab_logs_btn", "Capturing device logs…"))
+        self.lbl_logs_pct.setText("0%")
+        self._set_ui_busy(True, allow_flash_ctl=False)
+        logs_snapshot = self.log_box.toPlainText()
+        cur_mode, cur_info = self.current_mode, self.current_info
+
+        def run():
+            try:
+                ok, msg, out_path = log_grabber.grab_device_logs(
+                    cur_mode,
+                    cur_info,
+                    leaves_log_text=logs_snapshot,
+                    progress_cb=lambda lbl, p: self.signals.logs_progress.emit(lbl, p),
+                    proc_holder=self._active_proc,
+                    cancel_flag=lambda: self.is_cancelled,
+                )
+                if out_path:
+                    self._last_log_file = out_path
+                self.signals.task_finished.emit("grab_logs", ok, msg)
+            except Exception as exc:
+                self.signals.task_finished.emit("grab_logs", False, str(exc))
+
+        threading.Thread(target=run, daemon=True).start()
+
     def _update_status_card(self, mode: DeviceMode, info: Optional[DeviceInfo]):
         self.current_mode = mode
         self.current_info = info
+        if mode != DeviceMode.DISCONNECTED:
+            self.btn_fix_driver.setVisible(False)
         if mode == DeviceMode.BOOTLOADER:
             self.status_card.setObjectName("StatusCardGreen")
             self.lbl_dev_title.setText(tr("status_bootloader_ready", "Bootloader Ready"))
@@ -3063,6 +3250,10 @@ class LeafFlasherMainWindow(QMainWindow):
             self.status_card.setObjectName("StatusCardCyan")
             self.lbl_dev_title.setText(tr("status_sideload_ready", "ADB Sideload Ready"))
             self.lbl_dev_sub.setText(tr("sub_ready_sideload", "Ready to sideload ZIP packages"))
+        elif mode == DeviceMode.ADB_UNAUTHORIZED:
+            self.status_card.setObjectName("StatusCardAmber")
+            self.lbl_dev_title.setText(tr("status_adb_unauthorized", "USB Debugging Unauthorized"))
+            self.lbl_dev_sub.setText(tr("sub_adb_unauthorized", "Unlock phone & tap Allow USB Debugging"))
         elif mode == DeviceMode.RECONNECTING:
             self.status_card.setObjectName("StatusCardAmber")
             self.lbl_dev_title.setText(tr("status_reconnecting", "Reconnecting…"))
@@ -3517,11 +3708,11 @@ class LeafFlasherMainWindow(QMainWindow):
             tr("ui_check_your_choices", "Check Your Choices"),
         ]
         badges = [
-            "STEP 1 OF 4  •  " + tr("ui_boot_restart", "Boot & Restart").upper(),
-            "STEP 2 OF 4  •  " + tr("ui_erase_data", "Erase Data").upper(),
-            "STEP 3 OF 4  •  " + tr("ui_extra_files", "Extra Files").upper(),
-            "STEP 4 OF 4  •  " + tr("ui_dm_verity", "dm-verity").upper(),
-            "STEP 5  •  " + tr("pc_step_strip_summary", "Summary").upper(),
+            f"{tr('fg_step_1_of_4', 'STEP 1 OF 4')}  •  {tr('ui_boot_restart', 'Boot & Restart').upper()}",
+            f"{tr('fg_step_2_of_4', 'STEP 2 OF 4')}  •  {tr('ui_erase_data', 'Erase Data').upper()}",
+            f"{tr('fg_step_3_of_4', 'STEP 3 OF 4')}  •  {tr('ui_extra_files', 'Extra Files').upper()}",
+            f"{tr('fg_step_4_of_4', 'STEP 4 OF 4')}  •  {tr('ui_dm_verity', 'dm-verity').upper()}",
+            f"{tr('pc_step_summary_badge', 'STEP 5')}  •  {tr('pc_step_strip_summary', 'Summary').upper()}",
         ]
         step_names = (
             tr("pc_step_strip_boot", "Boot"),
@@ -3592,14 +3783,20 @@ class LeafFlasherMainWindow(QMainWindow):
             "bootloader": tr("ui_back_to_fastboot", "Reboot Bootloader"),
             "stay": tr("ui_stay_here", "Stay Here"),
         }.get(self.plan_opts.reboot_after, self.plan_opts.reboot_after)
-        self.lbl_wiz_preview_s0.setText(f"Selected right now:  Slot {self.plan_opts.slot_mode.upper()}  •  {reb_lbl}")
+        slot_lbl = {
+            "a": tr("pc_slot_a", "Slot A"),
+            "b": tr("pc_slot_b", "Slot B"),
+            "ab": tr("pc_slot_ab", "A + B"),
+        }.get(self.plan_opts.slot_mode, f"Slot {self.plan_opts.slot_mode.upper()}")
+        sel_prefix = tr("pc_selected_now", "Selected right now:")
+        self.lbl_wiz_preview_s0.setText(f"{sel_prefix}  {slot_lbl}  •  {reb_lbl}")
 
         self.btn_wipe_yes.setSelected(self.plan_opts.wipe_data)
         self.btn_wipe_no.setSelected(not self.plan_opts.wipe_data)
         self.lbl_wiz_preview_s1.setText(
-            "Selected right now:  Clean Flash (Erases user data & metadata)"
+            f"{sel_prefix}  {tr('ui_yes_clean_flash', 'Clean Flash')} ({tr('ui_erases_all_apps_accounts_photos_internal_s', 'Erases user data & metadata')})"
             if self.plan_opts.wipe_data
-            else "Selected right now:  Dirty Flash (Keeps apps & user data)"
+            else f"{sel_prefix}  {tr('ui_no_dirty_flash', 'Dirty Flash')} ({tr('ui_keeps_existing_apps_photos_user_logins_saf', 'Keeps apps & user data')})"
         )
 
         has_extra = len(self.plan_opts.extra_files) > 0
@@ -3607,22 +3804,24 @@ class LeafFlasherMainWindow(QMainWindow):
         self.btn_clr_extra_ex.setSelected(not has_extra)
         if has_extra:
             self.lbl_extra_list.setText(
-                "Selected right now:  " + ", ".join(f"{os.path.basename(x.file_path)} → {x.target_stem}" for x in self.plan_opts.extra_files)
+                f"{sel_prefix}  " + ", ".join(f"{os.path.basename(x.file_path)} → {x.target_stem}" for x in self.plan_opts.extra_files)
             )
         else:
-            self.lbl_extra_list.setText("Selected right now:  Default verified ROM images (no custom overrides)")
+            self.lbl_extra_list.setText(
+                f"{sel_prefix}  {tr('ui_just_install_the_normal_files_that_came_in', 'Default verified ROM images (no custom overrides)')}"
+            )
 
         self.btn_verity_yes.setSelected(self.plan_opts.disable_verity)
         self.btn_verity_no.setSelected(not self.plan_opts.disable_verity)
         self.lbl_wiz_preview_s3.setText(
-            "Selected right now:  Disable dm-verity & verification (Port ROM / GSI mode)"
+            f"{sel_prefix}  {tr('ui_disables_dm_verity_vbmeta_verification_for', 'Disable dm-verity & verification (Port ROM / GSI mode)')}"
             if self.plan_opts.disable_verity
-            else "Selected right now:  Keep default Verified Boot enabled"
+            else f"{sel_prefix}  {tr('ui_keeps_normal_official_dm_verity_verificati', 'Keep default Verified Boot enabled')}"
         )
 
         self.sum_btns[0].setTitle(tr("ui_boot_restart", "Boot & Restart"))
-        self.sum_btns[0].setSubtitle(f"Target Slot {self.plan_opts.slot_mode.upper()} • {reb_lbl}")
-        self.sum_btns[0].setTag(f"SLOT {self.plan_opts.slot_mode.upper()}")
+        self.sum_btns[0].setSubtitle(f"{slot_lbl} • {reb_lbl}")
+        self.sum_btns[0].setTag(slot_lbl.upper())
         self.sum_btns[0].setTheme("#7CE8B7", "#123022")
 
         self.sum_btns[1].setTitle(tr("ui_erase_data", "Erase Data"))
@@ -4274,6 +4473,8 @@ class LeafFlasherMainWindow(QMainWindow):
         self.lbl_log_title.setText(tr("ui_leaves_log", "Leaves Log"))
         self.btn_copy_log.setText(tr("pc_copy", tr("ui_copy_logs", "Copy")))
         self.btn_clr_log.setText(tr("ui_clear", "Clear"))
+        if not getattr(self, "_has_user_logs", False):
+            self.log_box.setPlainText(tr("pc_ready_log", "🍃 Ready — connect phone in Fastboot, Recovery, OS ADB, or Sideload mode."))
 
         self.lbl_rom_card_title.setText(tr("ui_choose_rom_file_or_folder", "Choose ROM File or Folder"))
         if not self.rom_items:
@@ -4281,17 +4482,30 @@ class LeafFlasherMainWindow(QMainWindow):
             self.btn_rom_files.setText(f"{tr('ui_files', 'Files')} (0)")
         else:
             self.btn_rom_files.setText(f"{tr('ui_files', 'Files')} ({len(self.rom_items)})")
-        self.btn_pick_rom_zip.setText(tr("ui_rom_zip_file", "ROM .zip / payload.bin"))
+        self.btn_pick_rom_zip.setText(tr("pc_rom_zip_btn", tr("ui_rom_zip_file", "ROM .zip / payload.bin")))
         self.btn_pick_rom_dir.setText(tr("ui_rom_folder", "ROM Folder"))
 
         self.lbl_slot_hdr.setText(tr("ui_target_slot", "Target Slot"))
+        self.btn_wiz_slot_a.setTitle(tr("pc_slot_a", "Slot A"))
+        self.btn_wiz_slot_a.setSubtitle(tr("pc_slot_a_sub", "Flash onto active A partitions"))
+        self.btn_wiz_slot_a.setTag(tr("pc_tag_recommended", "Recommended"))
+        self.btn_wiz_slot_b.setTitle(tr("pc_slot_b", "Slot B"))
+        self.btn_wiz_slot_b.setSubtitle(tr("pc_slot_b_sub", "Flash onto standby B partitions"))
+        self.btn_wiz_slot_b.setTag(tr("pc_tag_secondary", "Secondary"))
+        self.btn_wiz_slot_ab.setTitle(tr("pc_slot_ab", "A + B"))
+        self.btn_wiz_slot_ab.setSubtitle(tr("pc_slot_ab_sub", "Mirror critical images on both"))
+        self.btn_wiz_slot_ab.setTag(tr("pc_tag_dual", "Dual Slot"))
+
         self.lbl_reb_hdr.setText(tr("ui_when_flashing_finishes", "When Flashing Finishes"))
         self.btn_reb_sys.setTitle(tr("ui_restart_phone", "Restart Phone"))
         self.btn_reb_sys.setSubtitle(tr("ui_turn_phone_back_on", "Boot straight into Android"))
+        self.btn_reb_sys.setTag(tr("pc_tag_recommended", "Recommended"))
         self.btn_reb_bl.setTitle(tr("ui_bootloader", "Bootloader"))
         self.btn_reb_bl.setSubtitle(tr("ui_back_to_fastboot", "Reboot back into fastboot"))
+        self.btn_reb_bl.setTag(tr("pc_tag_manual", "Manual"))
         self.btn_reb_stay.setTitle(tr("ui_stay_here", "Stay Here"))
         self.btn_reb_stay.setSubtitle(tr("ui_do_not_auto_restart", "Keep device in current mode"))
+        self.btn_reb_stay.setTag(tr("pc_tag_wait", "Wait"))
 
         self.lbl_wipe_prompt.setText(tr("ui_pick_yes_when_changing_to_a_new_rom_pick_n", "Erase your old apps & data? Pick Yes when switching ROMs, or No when dirty-flashing an update."))
         self.btn_wipe_yes.setTitle(tr("ui_yes_clean_flash", "Yes • Clean Flash"))
@@ -4318,6 +4532,9 @@ class LeafFlasherMainWindow(QMainWindow):
         self.btn_cancel_flash.setText(tr("action_cancel", "Cancel"))
 
         self.lbl_single_title.setText(tr("ui_flash_one_image", "Flash One Image"))
+        if not self.single_img_path:
+            self.lbl_single_file.setText(tr("pc_no_img_selected", "No .img file selected"))
+        self.lbl_single_target.setText(f"{tr('pc_target_prefix', 'Target:')} {self.single_target_part}")
         self.btn_pick_img.setText("  " + tr("pc_pick_img_file", tr("ui_choose_image", "Pick .img File")))
         self.btn_chg_part.setText(tr("action_change", "Change"))
         self.chk_disable_avb.setText(tr("ui_disable_avb", "Disable AVB"))
@@ -4328,6 +4545,8 @@ class LeafFlasherMainWindow(QMainWindow):
         self.btn_pick_zip_ex.setText("  " + tr("ui_pick_rom_zip_archive", "Pick ROM .zip Archive"))
 
         self.lbl_sideload_title.setText(tr("ui_adb_sideload", "ADB Sideload"))
+        if not self.sideload_zip_path:
+            self.lbl_sideload_zip.setText(tr("pc_no_zip_selected", "No recovery .zip selected"))
         self.btn_pick_sl.setText("  " + tr("pc_pick_zip_package", tr("ui_choose_sideload_zip", "Pick .zip Package")))
         self.lbl_quick_rec.setText(tr("ui_quick_recovery_actions", "Quick Recovery Actions"))
         quick_keys = ("ui_enter_sideload", "ui_reboot_recovery", "ui_reboot_system")
@@ -4338,6 +4557,8 @@ class LeafFlasherMainWindow(QMainWindow):
         self.btn_cancel_sideload.setText(tr("action_cancel", "Cancel"))
 
         self.lbl_cmd_title.setText(tr("ui_command_runner", "Command Runner"))
+        self.cmd_terminal.setPlaceholderText(tr("pc_cmd_term_ph", "$ Ready — type a command or attach an .img / .zip (e.g. fastboot flash boot)"))
+        self.cmd_input.setPlaceholderText(tr("pc_cmd_in_ph", "e.g. fastboot flash boot, erase frp, -w, getvar all"))
         self.btn_cmd_clear.setText(tr("ui_clear", "Clear"))
         self.btn_cmd_run.setText(" " + tr("pc_run", tr("ui_run_command", "Run")))
         self.btn_cmd_cancel.setText(tr("action_cancel", "Cancel"))
@@ -4350,6 +4571,12 @@ class LeafFlasherMainWindow(QMainWindow):
         self.lbl_format_title.setText(tr("ui_format_data", "Format Data"))
         self.lbl_format_sub.setText(tr("ui_erases_all_files_apps_lock_data", "Erases all files, apps & lock data"))
         self.btn_format_userdata.setText(tr("pc_format_userdata", tr("ui_format_data", "Format Userdata")))
+        self.lbl_grab_logs_title.setText(tr("pc_grab_logs_title", "Grab Device Logs"))
+        self.lbl_grab_logs_sub.setText(tr("pc_grab_logs_sub", "Capture dmesg, logcat, recovery.log, pstore & fastboot getvar across OS ADB, Recovery, Bootloader & FastbootD"))
+        self.btn_grab_logs.setText(" " + tr("pc_grab_logs_btn", "Grab Device Logs"))
+        self.btn_cancel_logs.setText(tr("action_cancel", "Cancel"))
+        self.btn_open_logs_dir.setText(" " + tr("pc_open_logs_btn", "Open Folder"))
+        self.btn_fix_driver.setText(tr("pc_driver_fix_btn", "Fix USB Driver"))
 
         self._update_status_card(self.current_mode, self.current_info)
         self._refresh_wizard_ui()
@@ -4411,6 +4638,7 @@ class LeafFlasherMainWindow(QMainWindow):
         self.btn_cancel_single.setVisible(False)
         self.btn_cancel_sideload.setVisible(False)
         self.btn_cmd_cancel.setVisible(False)
+        self.btn_cancel_logs.setVisible(False)
         self.unpack_box.setVisible(False)
         for row_w, _, _, _ in self.unpack_worker_rows:
             row_w.setVisible(False)
@@ -4423,10 +4651,13 @@ class LeafFlasherMainWindow(QMainWindow):
             self._set_pbar_failed(self.pbar_flash_file, True)
             self._set_pbar_failed(self.pbar_single, True)
             self._set_pbar_failed(self.pbar_sideload, True)
+            self._set_pbar_failed(self.pbar_logs, True)
             if self.pbar_single._target <= 0.0:
                 self.single_prog_wrap.setVisible(False)
             if self.pbar_sideload._target <= 0.0:
                 self.sl_prog_wrap.setVisible(False)
+            if self.pbar_logs._target <= 0.0:
+                self.logs_prog_wrap.setVisible(False)
         self._set_ui_busy(False)
         self._refresh_wizard_ui()
         self._poll_usb_async()

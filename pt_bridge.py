@@ -289,6 +289,7 @@ def detect_connected_device() -> Tuple[DeviceMode, Optional[DeviceInfo]]:
             is_userspace=userspace,
             max_download_size=max_dl,
             unlocked=unlocked,
+            serial=fb_serial,
         )
 
     # Avoid unnecessary adb server wakeups when no ADB USB interface is connected
@@ -304,18 +305,21 @@ def detect_connected_device() -> Tuple[DeviceMode, Optional[DeviceInfo]]:
             parts = line.split()
             if len(parts) < 2:
                 continue
+            serial = parts[0]
             state = parts[1].lower()
-            model = parts[0]
+            model = serial
             for tok in parts[2:]:
                 if tok.startswith("model:") or tok.startswith("device:"):
                     model = tok.split(":", 1)[1]
                     break
+            if state == "unauthorized":
+                return DeviceMode.ADB_UNAUTHORIZED, DeviceInfo(product=model, serial=serial)
             if state == "sideload":
-                return DeviceMode.ADB_SIDELOAD, DeviceInfo(product=model)
-            if state == "recovery":
-                return DeviceMode.ADB_RECOVERY, DeviceInfo(product=model)
+                return DeviceMode.ADB_SIDELOAD, DeviceInfo(product=model, serial=serial)
+            if state in ("recovery", "rescue"):
+                return DeviceMode.ADB_RECOVERY, DeviceInfo(product=model, serial=serial)
             if state == "device":
-                return DeviceMode.ADB, DeviceInfo(product=model)
+                return DeviceMode.ADB, DeviceInfo(product=model, serial=serial)
 
     return DeviceMode.DISCONNECTED, None
 

@@ -22,6 +22,7 @@ class DeviceMode(Enum):
     ADB = "ADB"
     ADB_RECOVERY = "ADB_RECOVERY"
     ADB_SIDELOAD = "ADB_SIDELOAD"
+    ADB_UNAUTHORIZED = "ADB_UNAUTHORIZED"
     RECONNECTING = "RECONNECTING"
 
     @property
@@ -42,6 +43,7 @@ class DeviceInfo:
     unlocked: str = ""
     vid: int = 0
     pid: int = 0
+    serial: str = ""
 
 
 MTK_IGNORED_PIDS = {0x0003, 0x2000, 0x2001}

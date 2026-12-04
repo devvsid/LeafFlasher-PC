@@ -5,7 +5,7 @@
 <h1 align="center">Leaf Flasher PC</h1>
 
 <p align="center">
-  <b>Flash Android ROMs, <code>payload.bin</code> OTAs, <code>.img</code> partitions, and ADB Sideload ZIPs from Windows or Linux PC.</b><br />
+  <b>Cross-platform desktop flasher for Android ROMs, <code>payload.bin</code> OTAs, <code>.img</code> partitions, Recovery ADB Sideload, and full developer log capture on Windows &amp; Linux.</b><br />
   by <b>sid_imp</b> (<a href="https://github.com/devvsid">@devvsid</a> · <a href="https://t.me/sid_imp">Telegram</a>)
 </p>
 
@@ -26,45 +26,76 @@
 
 <p align="center">
   <a href="#download">Download</a> •
-  <a href="#features">What It Can Do</a> •
+  <a href="#guides">All Guides</a> •
+  <a href="#features">Features</a> •
+  <a href="#supported-devices--partitions">Supported Devices</a> •
   <a href="#screenshots">Screenshots</a> •
-  <a href="#quick-guide">Quick Guide</a> •
   <a href="#build-from-source">Build</a> •
   <a href="#credits">Credits</a>
 </p>
 
 ---
 
-**Leaf Flasher PC** brings the clean, guided Leaf Flasher experience to **Windows** and **Linux** computers. Everything you need (`adb`, `fastboot`, and multi-threaded `payload.bin` unpacking) is built right in — no manual command typing or environment PATH setup needed.
+**Leaf Flasher PC** brings a fast, guided, AMOLED desktop experience to **Windows** and **Linux**. Bundled **Google Platform Tools (`r34.0.5`)**, multi-threaded **`payload.bin` unpacking**, **Windows WinUSB driver self-checkup**, **OS ADB / Recovery ADB / Bootloader / FastbootD detection**, and **1-click developer log capture** work right out of the box with zero command-line setup.
 
 ---
 
 ## Download
 
 | Your device | Download |
-| :-- | :-- |
+| :--- | :--- |
 | **Android** (Phone / USB OTG) | [Download APK](https://github.com/devvsid/LeafFlasher/releases/latest) |
 | **Windows PC** (64-bit Installer & Portable) | [Download Windows](https://github.com/devvsid/LeafFlasher-PC/releases/latest) |
 | **Linux PC** (AppImage · .deb · .rpm · .tar.gz) | [Download Linux](https://github.com/devvsid/LeafFlasher-PC/releases/latest) |
 
-All releases are built directly from source by [GitHub Actions](.github/workflows/release.yml).
+All binaries are compiled cleanly from source via [GitHub Actions](.github/workflows/release.yml).
 
-- **Windows Setup note:** Click **More info → Run anyway** if Microsoft Defender SmartScreen shows an "Unknown publisher" notice (open-source releases are not commercially code-signed).
-- **Linux quick run:** Make the AppImage executable (`chmod +x LeafFlasher-PC-*.AppImage && ./LeafFlasher-PC-*.AppImage`) or install via `.deb` (`sudo apt install ./LeafFlasher-PC-*.deb`) / `.rpm` (`sudo dnf install ./LeafFlasher-PC-*.rpm`).
+- **Windows note:** If Microsoft Defender SmartScreen shows *"Unknown publisher"*, click **More info → Run anyway**. If Windows misses Fastboot/FastbootD drivers (`Code 28`), Leaf Flasher detects it in the sidebar and offers a **1-click Fix USB Driver** repair button.
+- **Linux note:** Run the AppImage (`chmod +x *.AppImage && ./LeafFlasher-PC-*.AppImage`) or install natively via `.deb` (`sudo apt install ./LeafFlasher-PC-*.deb`) / `.rpm` (`sudo dnf install ./LeafFlasher-PC-*.rpm`).
+
+---
+
+## Guides
+
+Step-by-step zero-to-done instructions for every platform (each guide links to all other guides and its respected downloads):
+
+| Guide | Covers | Direct Link |
+| :--- | :--- | :--- |
+| **Windows PC Setup & Flashing** | Driver self-checkup & repair, Bootloader ↔ FastbootD, full ROMs, `.img`, sideload & logs | [**Open Windows Guide →**](docs/guides/WINDOWS_GUIDE.md) |
+| **Linux PC Setup & Flashing** | AppImage / `.deb` / `.rpm`, `udev` rules, full ROMs, `.img`, sideload & logs | [**Open Linux Guide →**](docs/guides/LINUX_GUIDE.md) |
+| **Android OTG Guide** | Flash phone-to-phone cleanly via USB OTG using Leaf Flasher Android | [**Open Android Guide →**](docs/guides/ANDROID_GUIDE.md) |
+| **Supported Devices & Custom ROM Partitions** | Compatible brands/chipsets, A/B `super`, `*_dlkm`, legacy A-only & custom ROM partition matrix | [**Open Device & Partition Matrix →**](docs/guides/SUPPORTED_DEVICES.md) |
 
 ---
 
 ## Features
 
-Everything you can do with **Leaf Flasher PC**:
+- **4-Step Guided Full ROM Flasher:** Flash fastboot ROM `.zip`s, A/B OTA `payload.bin`s, or extracted folders with clear choices for **Slot A / B / A+B**, **Clean Wipe vs. Dirty Update**, **extra Magisk / KernelSU `.img` overrides**, and **dm-verity disable** for port ROMs / GSIs.
+- **Automatic Bootloader ↔ FastbootD Switching:** Automatically flashes firmware partitions in **Bootloader**, reboots into **FastbootD** for dynamic logical partitions (`system`, `vendor`, `product`, `odm`, `*_dlkm`), cancels stuck snapshots, and reclaims opposite-slot `super` space when needed.
+- **Windows USB Driver Self-Checkup & Repair:** Instant PnP USB scan alerts you when Windows hits a **Code 28 / missing WinUSB driver** during Bootloader or FastbootD transitions, with a built-in universal **Fix USB Driver** installer.
+- **Universal Connection Detection:** Detects **OS ADB**, **ADB Unauthorized**, **Recovery ADB**, **Recovery ADB Sideload**, **Bootloader**, and **FastbootD** smoothly across Windows & Linux.
+- **1-Click Grab Device Logs (`Tools` Tab):** Collects a full compressed `.zip` diagnostic bundle (`recovery.log`, `logcat.log`, `dmesg.log`, `last_boot.log` + `pstore`, `props.log`, `ps.log`, `mount.log`, `df.log`, `lsof.log`, `lsmod.log`, `selinux.log`, `tombstones/`, `block_devices.log`, `blkid.log`, `fs_errors.log`, `kernel_issues.log`, `init_status.log`, `crashdumps.log`, `zygote_pid.log`, `surfaceflinger_pid.log`, `debuggerd`, `getvar all`, `oem dmesg`) saved in `~/Downloads/LeafFlasher/logs/`.
+- **Single `.img` Flasher & OTA Extractor:** Flash `boot`, `init_boot`, `recovery`, `vendor_boot`, `dtbo`, `vbmeta`, or `super_empty` — or pull specific `.img`s straight out of a multi-GB ROM `.zip` without unpacking everything.
+- **ADB Sideload & Live Command Runner:** Flash GApps / Magisk / OTA `.zip`s cleanly over Recovery Sideload, run custom `fastboot`/`adb` commands with `.img`/`.zip` attach, Pause/Cancel mid-task, and view upper Success/Failed banners on every completion.
+- **35 Languages & Smooth Desktop UX:** Instant live switching across **35 languages** (including RTL layouts), smooth fade-in startup, non-hanging shutdown, and optional post-flash storage cleanup.
 
-- **Flash Full ROM Packages:** Install Fastboot ROM `.zip` archives, A/B OTA `payload.bin` files, or extracted ROM folders with a simple 4-step guide (choose **Slot A / B**, **Clean Wipe** or **Dirty Update**, optional **extra rooted `.img` files**, and **dm-verity disable** for port ROMs / GSIs).
-- **Flash Individual Partitions (`.img`):** Flash custom recoveries (`TWRP` / `OrangeFox`), custom kernels, Magisk / KernelSU patched `boot.img` or `init_boot.img`, `dtbo.img`, or `vbmeta.img` with automatic partition name detection.
-- **Extract Images from ROM ZIPs:** Pull out only `boot.img`, `init_boot.img`, `vendor_boot.img`, or `dtbo.img` straight from multi-GB OTA ZIPs into your Downloads folder for root patching — without unpacking the whole ROM.
-- **ADB Sideload in Recovery:** Flash recovery `.zip` packages (GApps, Magisk, OTA updates) cleanly in Recovery mode with live percentage progress.
-- **Built-in Reboot & Fastboot Tools:** One-click reboot into **System**, **Bootloader**, **FastbootD**, or **Recovery**, switch active A/B slots, **Format Data**, or run custom `fastboot`/`adb` commands with easy `.img`/`.zip` file attach.
-- **Pause, Resume, Cancel & Disconnect Safety:** Pause or cancel mid-flash anytime, handle automatic Bootloader → FastbootD mode transitions, and recover cleanly if a USB cable unplugs.
-- **35 Languages & Optional Storage Cleanup:** Switch the entire UI live across **35 languages** (`🌐`), and choose after flashing completes whether to delete temporary unpacked files to free up PC disk space.
+---
+
+## Supported Devices & Partitions
+
+**Most unlockable Android phones and tablets work with Leaf Flasher** across **Windows, Linux, and Android OTG** using standard Fastboot, FastbootD, `payload.bin`, dynamic `super`, legacy A-only, or Recovery ADB/Sideload protocols.
+
+| Brand / Series | Architecture & Partitions | Supported Custom ROM Formats | Supported Modes |
+| :--- | :--- | :--- | :--- |
+| **Google Pixel** *(4 – 9, Fold, Tablet)* | A/B & Virtual A/B Dynamic (`super`, `init_boot`, `vendor_kernel_boot`, `dtbo`) | Factory `.zip`, OTA `payload.bin`, extracted `.img`s, Recovery `.zip` | Bootloader, FastbootD, OS ADB, Recovery ADB, Sideload |
+| **Nothing & CMF** *(Phone 1 / 2 / 2a / Plus / CMF 1)* | Virtual A/B Dynamic (`super`, `boot`, `init_boot`, `vendor_boot`, `*_dlkm`) | NothingOS & Custom ROM `payload.bin` `.zip`, `.img` folders | Bootloader, FastbootD, OS ADB, Recovery ADB, Sideload |
+| **Xiaomi / Redmi / POCO** *(Snapdragon & Dimensity)* | Virtual A/B Dynamic (`super`, `mi_ext`, `cust`, `*_dlkm`) & A-only | Fastboot bundles, HyperOS / AOSP `payload.bin`, `.img` sets | Bootloader, FastbootD, OS ADB, Recovery ADB, Sideload |
+| **OnePlus / Realme / OPPO** *(Unlocked bootloaders)* | Virtual A/B Dynamic (`super`, `my_product`, `my_stock`, `odm`, `vendor_dlkm`) | OxygenOS / ColorOS `payload.bin`, `.img` dumps, Recovery `.zip` | Bootloader, FastbootD, OS ADB, Recovery ADB, Sideload |
+| **Motorola & Sony Xperia** | A/B & Virtual A/B Dynamic (`boot`, `init_boot`, `dtbo`, `super`) | Factory `.zip`, AOSP / Open Devices `payload.bin`, `.img`s | Bootloader, FastbootD, OS ADB, Recovery ADB, Sideload |
+| **MediaTek Dimensity / Helio & Treble GSIs** | Dynamic (`preloader`, `lk`, `scp`, `tee`, `super`) & Legacy A-only | Custom ROM ports, `system.img` GSIs, `super_empty.img`, `.zip`s | Bootloader, FastbootD, OS ADB, Recovery ADB, Sideload |
+| **Custom Recoveries** *(TWRP / OrangeFox / Lineage / PitchBlack)* | All A-only, A/B & Virtual A/B layouts | Magisk, KernelSU, GApps, AnyKernel3, OTA `.zip`s | Recovery ADB, ADB Sideload, OS ADB |
+
+> Full chipset notes, partition phase tables, and exceptions (e.g., stock Samsung Download Mode) are detailed in [**Supported Devices & Custom ROM Partitions →**](docs/guides/SUPPORTED_DEVICES.md).
 
 ---
 
@@ -86,19 +117,9 @@ Everything you can do with **Leaf Flasher PC**:
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/tools.png" alt="Tools & Command Runner" /><br />
-  <b>Tools</b> — Command Runner, Reboot Controls, Active Slot switcher &amp; Format Data
+  <img src="docs/screenshots/tools.png" alt="Tools, Command Runner & Grab Device Logs" /><br />
+  <b>Tools</b> — Command Runner, Reboot Controls, Slot switcher, Grab Device Logs &amp; Format Data
 </p>
-
----
-
-## Quick Guide
-
-1. **Install USB Drivers (Windows):** Make sure Google USB / Fastboot drivers are installed so Windows detects your phone in Bootloader, FastbootD, and Recovery modes. *(On Linux, ensure USB `udev` rules allow Android access.)*
-2. **Connect Your Phone:** Boot into **Fastboot / Bootloader** (unlocked bootloader required) or **Recovery → Apply from ADB**, plug in your USB cable, and launch **Leaf Flasher**.
-3. **Start Your Task:** Pick **Flasher** (full ROM), **Partition** (one `.img` or extract from ZIP), **Sideload** (recovery `.zip`), or **Tools**.
-
-> **Reminder:** Always double-check that the ROM or `.img` matches your exact phone model, and do not unplug the USB cable while partitions are writing.
 
 ---
 

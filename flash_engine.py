@@ -170,6 +170,19 @@ def _wait_for_fastboot(
                 return info, vmap
         time.sleep(0.75)
     mode_name = "FastbootD" if expected_fastbootd else "Bootloader"
+    if expected_fastbootd:
+        try:
+            import driver_check
+            rep = driver_check.check_usb_drivers()
+            if not rep.ok and rep.issue_type == "missing_driver":
+                raise TimeoutError(
+                    f"Timed out waiting for FastbootD — Windows is missing the WinUSB driver ({rep.details}). "
+                    "Click 'Fix USB Driver' in the sidebar and retry."
+                )
+        except TimeoutError:
+            raise
+        except Exception:
+            pass
     raise TimeoutError(f"Timed out waiting for device to reconnect in {mode_name}")
 
 
@@ -459,6 +472,8 @@ def execute_rom_flash(
             fastboot_command(["reboot", "fastboot"], timeout=12.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
             time.sleep(2.0)
             info, _ = _wait_for_fastboot(expected_fastbootd=True, timeout_sec=50.0, log_cb=log_cb, cancel_flag=cancel_flag)
+            if not info.is_userspace:
+                raise RuntimeError("Device reconnected in Bootloader instead of userspace FastbootD.")
             in_fastbootd = True
             if status_cb:
                 status_cb(DeviceMode.FASTBOOTD, info)
@@ -522,6 +537,8 @@ def execute_rom_flash(
             fastboot_command(["reboot", "fastboot"], timeout=12.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
             time.sleep(2.0)
             info, _ = _wait_for_fastboot(expected_fastbootd=True, timeout_sec=50.0, log_cb=log_cb, cancel_flag=cancel_flag)
+            if not info.is_userspace:
+                raise RuntimeError("Device reconnected in Bootloader instead of userspace FastbootD.")
             in_fastbootd = True
             if status_cb:
                 status_cb(DeviceMode.FASTBOOTD, info)

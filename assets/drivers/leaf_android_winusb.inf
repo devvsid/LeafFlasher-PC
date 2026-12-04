@@ -1,0 +1,83 @@
+; Leaf Flasher — Universal Android WinUSB Driver (Bootloader / FastbootD / ADB)
+; Licensed under Apache-2.0
+; Uses inbox Windows WinUSB class driver (winusb.inf)
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = AndroidUsbDeviceClass
+ClassGuid   = {3F966BD9-FA04-4EC5-991C-D326973B5128}
+Provider    = %ProviderName%
+DriverVer   = 06/15/2026,1.4.0.0
+CatalogFile = leaf_android_winusb.cat
+
+[ClassInstall32]
+Addreg = AndroidWinUsbClassReg
+
+[AndroidWinUsbClassReg]
+HKR,,,0,%ClassName%
+HKR,,Icon,,-5
+
+[Manufacturer]
+%ProviderName% = LeafAndroidDevices,NTamd64,NTx86,NTARM64
+
+[LeafAndroidDevices.NTamd64]
+%FastbootInterface%      = USB_Install, USB\Class_FF&SubClass_42&Prot_03
+%AdbInterface%           = USB_Install, USB\Class_FF&SubClass_42&Prot_01
+%GoogleFastboot%         = USB_Install, USB\VID_18D1&PID_4EE0
+%GoogleAdb%              = USB_Install, USB\VID_18D1&PID_4EE7
+%GoogleCompositeAdb%     = USB_Install, USB\VID_18D1&PID_4EE2&MI_01
+%GoogleRecoverySideload% = USB_Install, USB\VID_18D1&PID_D001
+%MediaTekFastboot%       = USB_Install, USB\VID_0E8D&PID_201C
+%MediaTekAdb%            = USB_Install, USB\VID_0E8D&PID_2008&MI_01
+%XiaomiFastboot%         = USB_Install, USB\VID_2717&PID_FF40
+%XiaomiAdb%              = USB_Install, USB\VID_2717&PID_FF48&MI_01
+%OnePlusFastboot%        = USB_Install, USB\VID_2A70&PID_9011
+%NothingFastboot%        = USB_Install, USB\VID_2B0E&PID_1700
+%QualcommFastboot%       = USB_Install, USB\VID_05C6&PID_900E
+
+[LeafAndroidDevices.NTx86]
+%FastbootInterface%      = USB_Install, USB\Class_FF&SubClass_42&Prot_03
+%AdbInterface%           = USB_Install, USB\Class_FF&SubClass_42&Prot_01
+%GoogleFastboot%         = USB_Install, USB\VID_18D1&PID_4EE0
+%GoogleAdb%              = USB_Install, USB\VID_18D1&PID_4EE7
+%GoogleCompositeAdb%     = USB_Install, USB\VID_18D1&PID_4EE2&MI_01
+%GoogleRecoverySideload% = USB_Install, USB\VID_18D1&PID_D001
+
+[LeafAndroidDevices.NTARM64]
+%FastbootInterface%      = USB_Install, USB\Class_FF&SubClass_42&Prot_03
+%AdbInterface%           = USB_Install, USB\Class_FF&SubClass_42&Prot_01
+%GoogleFastboot%         = USB_Install, USB\VID_18D1&PID_4EE0
+%GoogleAdb%              = USB_Install, USB\VID_18D1&PID_4EE7
+%GoogleCompositeAdb%     = USB_Install, USB\VID_18D1&PID_4EE2&MI_01
+%GoogleRecoverySideload% = USB_Install, USB\VID_18D1&PID_D001
+
+[USB_Install]
+Include = winusb.inf
+Needs   = WINUSB.NT
+
+[USB_Install.Services]
+Include = winusb.inf
+Needs   = WINUSB.NT.Services
+
+[USB_Install.HW]
+AddReg = Dev_AddReg
+
+[Dev_AddReg]
+HKR,,DeviceInterfaceGUIDs,0x10000,"{F72FE0D4-CBCB-407D-8814-9ED673D0DD6B}"
+
+[Strings]
+ProviderName           = "Leaf Flasher Open USB Drivers"
+ClassName              = "Android USB Devices"
+FastbootInterface      = "Android Bootloader / FastbootD Interface"
+AdbInterface           = "Android ADB / Recovery Interface"
+GoogleFastboot         = "Android Bootloader Interface (18D1:4EE0)"
+GoogleAdb              = "Android ADB Interface (18D1:4EE7)"
+GoogleCompositeAdb     = "Android Composite ADB Interface"
+GoogleRecoverySideload = "Android Recovery / Sideload Interface"
+MediaTekFastboot       = "MediaTek Fastboot Interface"
+MediaTekAdb            = "MediaTek ADB Interface"
+XiaomiFastboot         = "Xiaomi Fastboot Interface"
+XiaomiAdb              = "Xiaomi Composite ADB Interface"
+OnePlusFastboot        = "OnePlus Bootloader Interface"
+NothingFastboot        = "Nothing Bootloader Interface"
+QualcommFastboot       = "Qualcomm Fastboot Interface"
