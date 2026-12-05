@@ -18,7 +18,7 @@ permissions:
 jobs:
   build-linux:
     name: Build Linux PC
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout Source
         uses: actions/checkout@v4
@@ -152,7 +152,7 @@ jobs:
           curl -fsSL -o appimagetool-x86_64.AppImage \
             https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool-x86_64.AppImage
-          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool-x86_64.AppImage "$APPDIR" "LeafFlasher-PC-${VERSION}-linux-x86_64.AppImage"
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool-x86_64.AppImage "$APPDIR" "LeafFlasher-PC-${VERSION}-x86_64.AppImage"
 
       - name: Collect Linux Artifacts
         shell: bash
@@ -162,7 +162,7 @@ jobs:
           mkdir -p release
           mv ./*.deb "release/LeafFlasher-PC-${VERSION}-linux-amd64.deb"
           mv ./*.rpm "release/LeafFlasher-PC-${VERSION}-linux-x86_64.rpm"
-          mv "LeafFlasher-PC-${VERSION}-linux-x86_64.AppImage" "release/"
+          mv "LeafFlasher-PC-${VERSION}-x86_64.AppImage" "release/"
           install -m 0755 dist/LeafFlasher "release/leafflasher"
           tar -czf "release/LeafFlasher-PC-${VERSION}-linux-x86_64.tar.gz" -C release leafflasher
           rm -f release/leafflasher
@@ -307,7 +307,7 @@ jobs:
             echo '| :-- | :-- |'
             echo "| **Windows PC** (Recommended Installer) | [Download Setup (.exe)](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/LeafFlasher-PC-Setup-${VERSION}-windows-x64.exe) |"
             echo "| **Windows PC** (Portable, no install) | [Download Portable (.exe)](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/LeafFlasher-PC-${VERSION}-windows-x64.exe) |"
-            echo "| **Linux PC** (Universal — works on most distros) | [Download AppImage](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/LeafFlasher-PC-${VERSION}-linux-x86_64.AppImage) |"
+            echo "| **Linux PC** (Universal — works on most distros) | [Download AppImage](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/LeafFlasher-PC-${VERSION}-x86_64.AppImage) |"
             echo "| **Linux PC** (Debian / Ubuntu) | [Download .deb](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/LeafFlasher-PC-${VERSION}-linux-amd64.deb) |"
             echo "| **Linux PC** (Fedora / RHEL) | [Download .rpm](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/LeafFlasher-PC-${VERSION}-linux-x86_64.rpm) |"
             echo "| **Linux PC** (Portable Binary) | [Download .tar.gz](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/LeafFlasher-PC-${VERSION}-linux-x86_64.tar.gz) |"

@@ -13,8 +13,8 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("sid_imp")]
 [assembly: AssemblyProduct("Leaf Flasher PC")]
 [assembly: AssemblyCopyright("Copyright (C) 2026 sid_imp")]
-[assembly: AssemblyVersion("1.4.0.0")]
-[assembly: AssemblyFileVersion("1.4.0.0")]
+[assembly: AssemblyVersion("1.4.1.0")]
+[assembly: AssemblyFileVersion("1.4.1.0")]
 
 namespace LeafFlasherSetup
 {
@@ -22,7 +22,7 @@ namespace LeafFlasherSetup
     {
         private const string AppName = "Leaf Flasher";
         private const string AppPublisher = "sid_imp";
-        private const string AppVersion = "1.4.0";
+        private const string AppVersion = "1.4.1";
         private const string ExeName = "LeafFlasher.exe";
         private const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\LeafFlasher";
 

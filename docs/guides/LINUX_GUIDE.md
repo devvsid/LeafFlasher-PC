@@ -28,8 +28,8 @@ Download the format matching your distro from [**Leaf Flasher PC Releases**](htt
 
 - **AppImage (Any Distro):**
   ```bash
-  chmod +x LeafFlasher-PC-*-linux-x86_64.AppImage
-  ./LeafFlasher-PC-*-linux-x86_64.AppImage
+  chmod +x LeafFlasher-PC-*-x86_64.AppImage
+  ./LeafFlasher-PC-*-x86_64.AppImage
   ```
 - **Debian / Ubuntu / Mint (`.deb`):**
   ```bash
