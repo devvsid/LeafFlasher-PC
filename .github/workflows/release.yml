@@ -32,7 +32,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            libegl1 libgl1 libxkbcommon0 libdbus-1-3 libxcb-cursor0 \
+            libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 libdbus-1-3 libxcb-cursor0 \
             libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 \
             ruby ruby-dev build-essential rpm
           sudo apt-get install -y libfuse2t64 || sudo apt-get install -y libfuse2
@@ -126,8 +126,11 @@ jobs:
           VERSION="${{ steps.version.outputs.version }}"
           APPDIR="AppDir"
           rm -rf "$APPDIR"
-          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
           install -m 0755 dist/LeafFlasher "$APPDIR/usr/bin/leafflasher"
+          for pat in "libxkbcommon-x11.so*" "libxcb-cursor.so*" "libxcb-icccm.so*" "libxcb-keysyms.so*" "libxcb-shape.so*" "libxcb-xkb.so*" "libxcb-util.so*"; do
+            cp -a /usr/lib/x86_64-linux-gnu/$pat "$APPDIR/usr/lib/" 2>/dev/null || true
+          done
           install -m 0644 assets/icon.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/leafflasher.png"
           cp "$APPDIR/usr/share/icons/hicolor/256x256/apps/leafflasher.png" "$APPDIR/leafflasher.png"
           printf '%s\n' \
@@ -145,6 +148,7 @@ jobs:
           printf '%s\n' \
             '#!/bin/sh' \
             'HERE="$(dirname "$(readlink -f "$0")")"' \
+            'export LD_LIBRARY_PATH="$HERE/usr/lib:${LD_LIBRARY_PATH:-}"' \
             'exec "$HERE/usr/bin/leafflasher" "$@"' \
             > "$APPDIR/AppRun"
           chmod +x "$APPDIR/AppRun"
