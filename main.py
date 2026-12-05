@@ -1846,7 +1846,11 @@ class LeafFlasherMainWindow(QMainWindow):
         )
         screen = QApplication.primaryScreen()
         avail = screen.availableGeometry() if screen else QRect(0, 0, 1280, 800)
-        self.setFixedSize(avail.width(), avail.height())
+        if avail.width() >= 1200 and avail.height() >= 720:
+            self.setFixedSize(avail.width(), avail.height())
+        else:
+            self.setMinimumSize(min(900, avail.width()), min(600, avail.height()))
+            self.resize(avail.width(), avail.height())
         self.move(avail.topLeft())
         ico_path = resource_path(os.path.join("assets", "icon.ico"))
         png_path = resource_path(os.path.join("assets", "icon.png"))
@@ -1906,9 +1910,10 @@ class LeafFlasherMainWindow(QMainWindow):
         screen = self.screen() or QApplication.primaryScreen()
         if screen is not None:
             avail = screen.availableGeometry()
-            if self.size() != avail.size() or self.pos() != avail.topLeft():
-                self.setFixedSize(avail.width(), avail.height())
-                self.move(avail.topLeft())
+            if avail.width() >= 1200 and avail.height() >= 720:
+                if self.size() != avail.size() or self.pos() != avail.topLeft():
+                    self.setFixedSize(avail.width(), avail.height())
+                    self.move(avail.topLeft())
         if not self._did_startup_fade:
             self._did_startup_fade = True
             self._fade_anim = QPropertyAnimation(self, b"windowOpacity", self)
