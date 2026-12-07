@@ -11,6 +11,7 @@ from i18n import tr, set_language, get_language, get_language_meta, list_languag
 from PySide6.QtCore import (
     QByteArray,
     QEasingCurve,
+    QEvent,
     QPoint,
     QPointF,
     QPropertyAnimation,
@@ -64,13 +65,16 @@ from PySide6.QtWidgets import (
 )
 
 from flash_engine import (
+    COMMON_DELETABLE_LOGICAL_PARTITIONS,
     COMMON_PARTITIONS,
     ExtraOverride,
     FlashPlanOptions,
     RomPartitionItem,
+    auto_free_logical_space,
     execute_rom_flash,
     guess_partition_from_filename,
     index_rom_folder,
+    is_known_partition_filename,
     merge_rom_items_with_overrides,
     plan_rom_flash_steps,
 )
@@ -86,6 +90,7 @@ from pt_bridge import (
     adb_has_device,
     adb_sideload_zip,
     detect_connected_device,
+    fastboot_command,
     fastboot_flash_file,
     fastboot_getvars,
     fastboot_has_device,
@@ -765,6 +770,37 @@ def compute_popup_size(parent: Optional[QWidget], min_w: int = 720, min_h: int =
     return max(min_w, int(avail.width() * w_ratio)), max(min_h, int(avail.height() * h_ratio))
 
 
+class _OutsideClickDismissFilter(QObject):
+    """Closes a popup dialog when the user clicks anywhere outside its card."""
+
+    def __init__(self, dlg: QDialog, card: QWidget):
+        super().__init__(dlg)
+        self._dlg = dlg
+        self._card = card
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.MouseButtonPress and self._dlg.isVisible():
+            try:
+                gpos = event.globalPosition().toPoint()
+            except Exception:
+                gpos = event.globalPos()
+            top_left = self._card.mapToGlobal(QPoint(0, 0))
+            card_rect = QRect(top_left, self._card.size())
+            if not card_rect.contains(gpos):
+                self._dlg.reject()
+                return True
+        return False
+
+
+def enable_click_outside_dismiss(dlg: QDialog, card: QWidget):
+    app = QApplication.instance()
+    if app is None:
+        return
+    flt = _OutsideClickDismissFilter(dlg, card)
+    app.installEventFilter(flt)
+    dlg.finished.connect(lambda _res=0: app.removeEventFilter(flt))
+
+
 def animate_dialog_entrance(dlg: QDialog, anchor: Optional[QWidget] = None, parent: Optional[QWidget] = None, keep_size: bool = False):
     dlg.setWindowOpacity(0.0)
     if not keep_size:
@@ -1389,7 +1425,8 @@ def show_info_popup(parent: QWidget, title: str, body: str, tip: str = "", cauti
     cl.addWidget(btn)
     lay.addWidget(card)
 
-    # Android AnchoredDialog-style smooth fade + slide-up animation
+    # Android AnchoredDialog-style smooth fade + slide-up + click-outside dismissal
+    enable_click_outside_dismiss(dlg, card)
     animate_dialog_entrance(dlg, anchor=anchor, parent=parent)
     dlg.exec()
 
@@ -1509,6 +1546,7 @@ def show_language_picker(parent: QWidget, anchor: Optional[QWidget] = None) -> O
     ilay.setSpacing(6)
     scroll.setWidget(inner)
     cl.addWidget(scroll, 1)
+    enable_click_outside_dismiss(dlg, card)
 
     chosen = [None]
     cur_code = get_language()
@@ -1577,6 +1615,8 @@ class ZipExtractorDialog(QDialog):
         root = QVBoxLayout(card)
         root.setSpacing(10)
         root.setContentsMargins(20, 18, 20, 18)
+
+        enable_click_outside_dismiss(dlg, card)
 
         # Header
         top_hdr = QHBoxLayout()
@@ -1841,16 +1881,11 @@ class LeafFlasherMainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Leaf Flasher — by sid_imp")
-        self.setWindowFlags(
-            Qt.Window | Qt.WindowMinimizeButtonHint | Qt.WindowCloseButtonHint | Qt.CustomizeWindowHint
-        )
+        self.setWindowFlags(Qt.Window)
         screen = QApplication.primaryScreen()
         avail = screen.availableGeometry() if screen else QRect(0, 0, 1280, 800)
-        if avail.width() >= 1200 and avail.height() >= 720:
-            self.setFixedSize(avail.width(), avail.height())
-        else:
-            self.setMinimumSize(min(900, avail.width()), min(600, avail.height()))
-            self.resize(avail.width(), avail.height())
+        self.setMinimumSize(min(920, avail.width()), min(620, avail.height()))
+        self.resize(avail.width(), avail.height())
         self.move(avail.topLeft())
         ico_path = resource_path(os.path.join("assets", "icon.ico"))
         png_path = resource_path(os.path.join("assets", "icon.png"))
@@ -1877,6 +1912,11 @@ class LeafFlasherMainWindow(QMainWindow):
         self.is_paused = False
         self.is_cancelled = False
         self.flash_start_ts = 0.0
+        self.resume_checkpoint = None
+        self.last_failure_diag = {}
+        self._wb_auto_timer = QTimer(self)
+        self._wb_auto_timer.setSingleShot(True)
+        self._wb_auto_timer.timeout.connect(self._dismiss_workspace_banner)
 
         self.single_img_path = ""
         self.single_target_part = "boot"
@@ -1906,14 +1946,6 @@ class LeafFlasherMainWindow(QMainWindow):
         super().showEvent(event)
         hwnd = int(self.winId())
         enable_windows_dark_titlebar(hwnd)
-        lock_windows_fullscreen_no_max_btn(hwnd)
-        screen = self.screen() or QApplication.primaryScreen()
-        if screen is not None:
-            avail = screen.availableGeometry()
-            if avail.width() >= 1200 and avail.height() >= 720:
-                if self.size() != avail.size() or self.pos() != avail.topLeft():
-                    self.setFixedSize(avail.width(), avail.height())
-                    self.move(avail.topLeft())
         if not self._did_startup_fade:
             self._did_startup_fade = True
             self._fade_anim = QPropertyAnimation(self, b"windowOpacity", self)
@@ -2150,12 +2182,12 @@ class LeafFlasherMainWindow(QMainWindow):
 
         self.workspace_banner = OneUiBubbleFrame("BannerOk")
         wb_lay = QHBoxLayout(self.workspace_banner)
-        wb_lay.setContentsMargins(14, 7, 10, 7)
-        wb_lay.setSpacing(10)
+        wb_lay.setContentsMargins(16, 10, 12, 10)
+        wb_lay.setSpacing(12)
         self.wb_icon = QLabel()
         self.wb_icon.setStyleSheet("background: transparent; border: none;")
         self.wb_text = QLabel("")
-        self.wb_text.setStyleSheet("font-size: 13px; font-weight: 800; background: transparent; border: none;")
+        self.wb_text.setStyleSheet("font-size: 14px; font-weight: 800; background: transparent; border: none;")
         btn_wb_close = GlowButton("✕", glow_color="#8CA398")
         btn_wb_close.setObjectName("InfoBtn")
         btn_wb_close.clicked.connect(self._dismiss_workspace_banner)
@@ -2199,31 +2231,34 @@ class LeafFlasherMainWindow(QMainWindow):
             anim.start()
 
     def _show_workspace_banner(self, ok: bool, text: str):
+        self._wb_auto_timer.stop()
         self.workspace_banner.setObjectName("BannerOk" if ok else "BannerErr")
         self.workspace_banner.update()
         if ok:
-            self.wb_icon.setPixmap(svg_icon("check", "#1ED484", 18).pixmap(18, 18))
-            self.wb_text.setStyleSheet("color: #4ADE80; font-size: 13px; font-weight: 800; background: transparent; border: none;")
+            self.wb_icon.setPixmap(svg_icon("check", "#1ED484", 22).pixmap(22, 22))
+            self.wb_text.setStyleSheet("color: #4ADE80; font-size: 14px; font-weight: 800; background: transparent; border: none;")
             self.wb_text.setText(f"Success  •  {text}")
         else:
-            self.wb_icon.setPixmap(svg_icon("error", "#EF4444", 18).pixmap(18, 18))
-            self.wb_text.setStyleSheet("color: #FCA5A5; font-size: 13px; font-weight: 800; background: transparent; border: none;")
+            self.wb_icon.setPixmap(svg_icon("error", "#EF4444", 22).pixmap(22, 22))
+            self.wb_text.setStyleSheet("color: #FCA5A5; font-size: 14px; font-weight: 800; background: transparent; border: none;")
             self.wb_text.setText(f"Failed  •  {text}")
         cur_h = self.wb_wrap.maximumHeight()
-        if cur_h != 52:
+        if cur_h != 64:
             self._wb_anim = QPropertyAnimation(self.wb_wrap, b"maximumHeight", self)
-            self._wb_anim.setDuration(200)
+            self._wb_anim.setDuration(220)
             self._wb_anim.setStartValue(cur_h)
-            self._wb_anim.setEndValue(52)
+            self._wb_anim.setEndValue(64)
             self._wb_anim.setEasingCurve(QEasingCurve.OutCubic)
             self._wb_anim.start()
+        self._wb_auto_timer.start(5000)
 
     def _dismiss_workspace_banner(self):
+        self._wb_auto_timer.stop()
         cur_h = self.wb_wrap.maximumHeight()
         if cur_h <= 0:
             return
         self._wb_anim = QPropertyAnimation(self.wb_wrap, b"maximumHeight", self)
-        self._wb_anim.setDuration(180)
+        self._wb_anim.setDuration(260)
         self._wb_anim.setStartValue(cur_h)
         self._wb_anim.setEndValue(0)
         self._wb_anim.setEasingCurve(QEasingCurve.OutCubic)
@@ -2412,9 +2447,9 @@ class LeafFlasherMainWindow(QMainWindow):
             "phone", "Bootloader", "Reboot back into fastboot", tag="Manual", accent_hex="#38BDF8", badge_bg_hex="#102530"
         )
         self.btn_reb_stay = OneUiRichChoiceCard(
-            "pause_circle", "Stay Here", "Keep device in current mode", tag="Wait", accent_hex="#F59E0B", badge_bg_hex="#281D0D"
+            "reboot", "Reboot Recovery", "Boot straight into Recovery", tag="Recovery", accent_hex="#F59E0B", badge_bg_hex="#281D0D"
         )
-        for rmode, card_btn in (("system", self.btn_reb_sys), ("bootloader", self.btn_reb_bl), ("stay", self.btn_reb_stay)):
+        for rmode, card_btn in (("system", self.btn_reb_sys), ("bootloader", self.btn_reb_bl), ("recovery", self.btn_reb_stay)):
             card_btn.clicked.connect(lambda m=rmode: self._set_plan_reboot(m))
             reb_row.addWidget(card_btn, 1)
         s0l.addLayout(reb_row)
@@ -2494,6 +2529,28 @@ class LeafFlasherMainWindow(QMainWindow):
             "padding: 6px 12px; border-radius: 11px; border: 1px solid rgba(30,212,132,45);"
         )
         s2l.addWidget(self.lbl_extra_list)
+
+        # Port ROM cleanup: optional user-selected logical partition deletions in FastbootD
+        del_wrap = OneUiBubbleFrame("InnerTile")
+        dw_lay = QVBoxLayout(del_wrap)
+        dw_lay.setContentsMargins(12, 8, 12, 8)
+        dw_lay.setSpacing(6)
+        self.lbl_del_logical_hdr = QLabel("Delete Unused Logical Partitions (Port ROMs Only):")
+        self.lbl_del_logical_hdr.setStyleSheet("color: #F59E0B; font-size: 11px; font-weight: 800;")
+        dw_lay.addWidget(self.lbl_del_logical_hdr)
+        del_grid = QGridLayout()
+        del_grid.setContentsMargins(0, 0, 0, 0)
+        del_grid.setSpacing(5)
+        self.logical_del_btns = {}
+        for idx, lpart in enumerate(COMMON_DELETABLE_LOGICAL_PARTITIONS):
+            db = GlowButton(lpart, glow_color="#F59E0B")
+            db.setObjectName("SmallChipBtn")
+            db.setProperty("selected", False)
+            db.clicked.connect(lambda _, p=lpart: self._toggle_logical_delete(p))
+            del_grid.addWidget(db, idx // 5, idx % 5)
+            self.logical_del_btns[lpart] = db
+        dw_lay.addLayout(del_grid)
+        s2l.addWidget(del_wrap)
         s2l.addStretch(1)
         self.wiz_stack.addWidget(s2)
 
@@ -2554,6 +2611,23 @@ class LeafFlasherMainWindow(QMainWindow):
 
         wl.addWidget(self.wiz_stack)
 
+        # Live non-panic flashing hints banner above progress bar
+        self.flash_hints_box = OneUiBubbleFrame("StatusCardCyan")
+        self.flash_hints_box.setVisible(False)
+        fhl = QVBoxLayout(self.flash_hints_box)
+        fhl.setContentsMargins(14, 9, 14, 9)
+        fhl.setSpacing(3)
+        self.lbl_flash_hint_title = QLabel("Keep USB Plugged In  •  Flashing Active")
+        self.lbl_flash_hint_title.setStyleSheet("color: #38BDF8; font-size: 12px; font-weight: 800; background: transparent; border: none;")
+        self.lbl_flash_hint_body = QLabel(
+            "Do NOT unplug the USB cable or touch the phone power button. Screen restarts into FastbootD to flash system/vendor/product are 100% normal."
+        )
+        self.lbl_flash_hint_body.setWordWrap(True)
+        self.lbl_flash_hint_body.setStyleSheet("color: #D6E6DE; font-size: 11px; font-weight: 600; background: transparent; border: none;")
+        fhl.addWidget(self.lbl_flash_hint_title)
+        fhl.addWidget(self.lbl_flash_hint_body)
+        wl.addWidget(self.flash_hints_box)
+
         # Android-style dual progress box (Phase + Current % right + Sequence % right + MB/s)
         self.flash_prog_box = OneUiBubbleFrame("InnerTile")
         self.flash_prog_box.setVisible(False)
@@ -2572,6 +2646,41 @@ class LeafFlasherMainWindow(QMainWindow):
         fpl.addLayout(fo_hdr)
         fpl.addWidget(self.pbar_flash)
         wl.addWidget(self.flash_prog_box)
+
+        # Interactive Fix-This-Error & Safe Same-Phase Continue card when interrupted/failed
+        self.flash_fix_card = OneUiBubbleFrame("StatusCardAmber")
+        self.flash_fix_card.setVisible(False)
+        ffl = QVBoxLayout(self.flash_fix_card)
+        ffl.setContentsMargins(14, 10, 14, 10)
+        ffl.setSpacing(6)
+        self.lbl_fix_title = QLabel("Flashing Interrupted")
+        self.lbl_fix_title.setStyleSheet("color: #F59E0B; font-size: 13px; font-weight: 800; background: transparent; border: none;")
+        self.lbl_fix_body = QLabel("")
+        self.lbl_fix_body.setWordWrap(True)
+        self.lbl_fix_body.setStyleSheet("color: #F2F7F4; font-size: 11px; font-weight: 600; background: transparent; border: none;")
+        ffl.addWidget(self.lbl_fix_title)
+        ffl.addWidget(self.lbl_fix_body)
+        fix_btns = QHBoxLayout()
+        fix_btns.setSpacing(8)
+        self.btn_fix_auto_space = GlowButton("Fix Error: Auto-Free Space & Continue", glow_color="#1ED484")
+        self.btn_fix_auto_space.setObjectName("PillPrimary")
+        self.btn_fix_auto_space.setVisible(False)
+        self.btn_fix_auto_space.clicked.connect(self._auto_free_space_and_continue)
+        self.btn_fix_switch_fd = GlowButton("Fix Error: Switch to FastbootD & Continue", glow_color="#1ED484")
+        self.btn_fix_switch_fd.setObjectName("PillPrimary")
+        self.btn_fix_switch_fd.setVisible(False)
+        self.btn_fix_switch_fd.clicked.connect(self._switch_fastbootd_and_continue)
+        self.btn_continue_flash = GlowButton("Continue Flashing", glow_color="#1ED484")
+        self.btn_continue_flash.setObjectName("PillPrimary")
+        self.btn_continue_flash.clicked.connect(self._continue_rom_flash)
+        self.btn_reset_flash = GlowButton("Start Fresh")
+        self.btn_reset_flash.clicked.connect(self._reset_flash_checkpoint)
+        fix_btns.addWidget(self.btn_fix_auto_space)
+        fix_btns.addWidget(self.btn_fix_switch_fd)
+        fix_btns.addWidget(self.btn_continue_flash, 1)
+        fix_btns.addWidget(self.btn_reset_flash)
+        ffl.addLayout(fix_btns)
+        wl.addWidget(self.flash_fix_card)
 
         wnav = QHBoxLayout()
         wnav.setSpacing(12)
@@ -3287,7 +3396,12 @@ class LeafFlasherMainWindow(QMainWindow):
             self.btn_start_flash.setEnabled(can_flash)
 
     def _pick_rom_zip(self):
-        p, _ = QFileDialog.getOpenFileName(self, "Select ROM .zip or payload.bin", "", "ROM Packages (*.zip *.bin);;All Files (*.*)")
+        p, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select ROM Archive or payload.bin",
+            "",
+            "ROM Packages (*.zip *.7z *.tar *.tar.gz *.tgz *.tar.xz *.txz *.tar.bz2 *.tbz2 *.tar.zst *.tzst *.gz *.xz *.bz2 *.zst *.bin);;All Files (*.*)",
+        )
         if not p:
             return
         self._dismiss_workspace_banner()
@@ -3364,6 +3478,10 @@ class LeafFlasherMainWindow(QMainWindow):
             row_w.setVisible(False)
         self.rom_items = items
         self.rom_source_path = folder
+        self.plan_opts.excluded_stems.clear()
+        self.resume_checkpoint = None
+        self.last_failure_diag = {}
+        self.flash_fix_card.setVisible(False)
         count = len(items)
         src_name = os.path.basename(folder)
         short_src = (src_name[:32] + "…") if len(src_name) > 33 else src_name
@@ -3431,6 +3549,8 @@ class LeafFlasherMainWindow(QMainWindow):
         lay = QVBoxLayout(card)
         lay.setSpacing(10)
         lay.setContentsMargins(20, 18, 20, 18)
+
+        enable_click_outside_dismiss(dlg, card)
 
         # Header
         top = QHBoxLayout()
@@ -3557,11 +3677,26 @@ class LeafFlasherMainWindow(QMainWindow):
                 tgt_txt = ", ".join(target_map.get(it.stem, [it.stem]))
                 tgt_lbl = QLabel(tgt_txt)
                 tgt_lbl.setStyleSheet("background-color: #090F0C; color: #7CE8B7; font-family: 'Cascadia Mono', Consolas, monospace; font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 9px;")
+                is_skipped = it.stem.lower() in self.plan_opts.excluded_stems
+                tog_btn = GlowButton("✕ Skip" if is_skipped else "✓ Flash", glow_color="#F59E0B" if is_skipped else "#1ED484")
+                tog_btn.setObjectName("SmallChipBtn")
+                tog_btn.setProperty("selected", not is_skipped)
+
+                def _on_toggle_img(_checked=False, s=it.stem.lower()):
+                    if s in self.plan_opts.excluded_stems:
+                        self.plan_opts.excluded_stems.discard(s)
+                    else:
+                        self.plan_opts.excluded_stems.add(s)
+                    self._update_rom_counts_badge()
+                    populate_images()
+
+                tog_btn.clicked.connect(_on_toggle_img)
                 r1.addWidget(dot)
                 r1.addWidget(stem_lbl)
                 r1.addWidget(cat_lbl)
                 r1.addStretch(1)
                 r1.addWidget(tgt_lbl)
+                r1.addWidget(tog_btn)
                 rl_row.addLayout(r1)
 
                 r2 = QHBoxLayout()
@@ -3681,10 +3816,38 @@ class LeafFlasherMainWindow(QMainWindow):
         self.plan_opts.disable_verity = v
         self._refresh_wizard_ui()
 
+    def _update_rom_counts_badge(self):
+        total = len(self.rom_items)
+        excl = len(self.plan_opts.excluded_stems)
+        active = max(0, total - excl)
+        if total > 0:
+            self.btn_rom_files.setText(f"Files ({active}/{total})" if excl > 0 else f"Files ({total})")
+
+    def _toggle_logical_delete(self, part: str):
+        p = part.strip().lower()
+        if p in self.plan_opts.delete_logical_partitions:
+            self.plan_opts.delete_logical_partitions.remove(p)
+        else:
+            self.plan_opts.delete_logical_partitions.append(p)
+        self._refresh_wizard_ui()
+
     def _add_extra_imgs(self):
         files, _ = QFileDialog.getOpenFileNames(self, "Select Extra .img Files", "", "Image Files (*.img *.bin);;All Files (*.*)")
         for f in files:
-            stem = guess_partition_from_filename(os.path.basename(f))
+            bname = os.path.basename(f)
+            if is_known_partition_filename(bname):
+                stem = guess_partition_from_filename(bname)
+            else:
+                picked = self._pick_partition_dialog(
+                    initial_target="boot",
+                    title=f"Flash '{bname}' to which partition?",
+                    anchor=self.btn_add_extra_ex,
+                    allow_slots=False,
+                )
+                stem = picked.removesuffix("_a").removesuffix("_b") if picked else None
+                if not stem:
+                    continue
+            self.plan_opts.extra_files = [x for x in self.plan_opts.extra_files if x.target_stem != stem]
             self.plan_opts.extra_files.append(ExtraOverride(f, stem))
         self._refresh_wizard_ui()
 
@@ -3781,12 +3944,12 @@ class LeafFlasherMainWindow(QMainWindow):
 
         for m, b in (("a", self.btn_wiz_slot_a), ("b", self.btn_wiz_slot_b), ("ab", self.btn_wiz_slot_ab)):
             b.setSelected(self.plan_opts.slot_mode == m)
-        for m, b in (("system", self.btn_reb_sys), ("bootloader", self.btn_reb_bl), ("stay", self.btn_reb_stay)):
+        for m, b in (("system", self.btn_reb_sys), ("bootloader", self.btn_reb_bl), ("recovery", self.btn_reb_stay)):
             b.setSelected(self.plan_opts.reboot_after == m)
         reb_lbl = {
             "system": tr("ui_restart_phone", "Restart Phone"),
             "bootloader": tr("ui_back_to_fastboot", "Reboot Bootloader"),
-            "stay": tr("ui_stay_here", "Stay Here"),
+            "recovery": tr("ui_reboot_recovery", "Reboot Recovery"),
         }.get(self.plan_opts.reboot_after, self.plan_opts.reboot_after)
         slot_lbl = {
             "a": tr("pc_slot_a", "Slot A"),
@@ -3805,12 +3968,21 @@ class LeafFlasherMainWindow(QMainWindow):
         )
 
         has_extra = len(self.plan_opts.extra_files) > 0
+        has_dels = len(self.plan_opts.delete_logical_partitions) > 0
         self.btn_add_extra_ex.setSelected(has_extra)
-        self.btn_clr_extra_ex.setSelected(not has_extra)
-        if has_extra:
-            self.lbl_extra_list.setText(
-                f"{sel_prefix}  " + ", ".join(f"{os.path.basename(x.file_path)} → {x.target_stem}" for x in self.plan_opts.extra_files)
-            )
+        self.btn_clr_extra_ex.setSelected(not has_extra and not has_dels)
+        for lpart, db in self.logical_del_btns.items():
+            is_del = lpart in self.plan_opts.delete_logical_partitions
+            db.setProperty("selected", is_del)
+            db.setText(f"✕ {lpart}" if is_del else lpart)
+            db.style().unpolish(db); db.style().polish(db)
+        if has_extra or has_dels:
+            parts_desc = []
+            if has_extra:
+                parts_desc.append(", ".join(f"{os.path.basename(x.file_path)} → {x.target_stem}" for x in self.plan_opts.extra_files))
+            if has_dels:
+                parts_desc.append("Delete logical: " + ", ".join(self.plan_opts.delete_logical_partitions))
+            self.lbl_extra_list.setText(f"{sel_prefix}  " + "  •  ".join(parts_desc))
         else:
             self.lbl_extra_list.setText(
                 f"{sel_prefix}  {tr('ui_just_install_the_normal_files_that_came_in', 'Default verified ROM images (no custom overrides)')}"
@@ -3835,11 +4007,12 @@ class LeafFlasherMainWindow(QMainWindow):
         self.sum_btns[1].setTheme("#EF4444" if self.plan_opts.wipe_data else "#1ED484", "#351919" if self.plan_opts.wipe_data else "#123022")
 
         self.sum_btns[2].setTitle(tr("ui_extra_files", "Extra Files"))
-        self.sum_btns[2].setSubtitle(
-            f"{len(self.plan_opts.extra_files)} custom override(s) attached" if has_extra else "Using stock verified ROM images"
-        )
-        self.sum_btns[2].setTag(f"{len(self.plan_opts.extra_files)} FILE(S)" if has_extra else "STOCK")
-        self.sum_btns[2].setTheme("#1ED484" if has_extra else "#7CE8B7", "#123022" if has_extra else "#131B17")
+        extra_sub = f"{len(self.plan_opts.extra_files)} custom override(s) attached" if has_extra else "Using stock verified ROM images"
+        if has_dels:
+            extra_sub += f" • Delete {len(self.plan_opts.delete_logical_partitions)} logical"
+        self.sum_btns[2].setSubtitle(extra_sub)
+        self.sum_btns[2].setTag(f"{len(self.plan_opts.extra_files)} FILE(S)" if has_extra else ("PORT CLEAN" if has_dels else "STOCK"))
+        self.sum_btns[2].setTheme("#1ED484" if (has_extra or has_dels) else "#7CE8B7", "#123022" if (has_extra or has_dels) else "#131B17")
 
         self.sum_btns[3].setTitle(tr("ui_dm_verity", "dm-verity"))
         self.sum_btns[3].setSubtitle(
@@ -3885,22 +4058,28 @@ class LeafFlasherMainWindow(QMainWindow):
         t, b, tip = info_map[self.wizard_step]
         show_info_popup(self, t, b, tip, anchor=anchor)
 
-    def _start_rom_flash(self):
+    def _start_rom_flash(self, start_index: int = 0):
         if not self.rom_items:
-            show_info_popup(self, "No ROM Loaded", "Pick a ROM .zip or extracted folder first.")
+            show_info_popup(self, "No ROM Loaded", "Pick a ROM archive or extracted folder first.")
             return
         self._dismiss_workspace_banner()
+        if start_index == 0:
+            self.resume_checkpoint = None
+        self.last_failure_diag = {}
+        self.flash_fix_card.setVisible(False)
         self.busy_usb = True
         self.is_paused = False
         self.is_cancelled = False
         self.flash_start_ts = time.time()
+        self.flash_hints_box.setVisible(True)
         self.flash_prog_box.setVisible(True)
         self._set_pbar_failed(self.pbar_flash, False)
         self._set_pbar_failed(self.pbar_flash_file, False)
-        self.pbar_flash.setValue(0)
-        self.pbar_flash_file.setValue(0)
-        self.lbl_flash_file_pct.setText("0%")
-        self.lbl_flash_pct.setText("0%")
+        if start_index == 0:
+            self.pbar_flash.setValue(0)
+            self.pbar_flash_file.setValue(0)
+            self.lbl_flash_file_pct.setText("0%")
+            self.lbl_flash_pct.setText("0%")
         self.btn_start_flash.setVisible(False)
         self.btn_pause_flash.setVisible(True)
         self.btn_cancel_flash.setVisible(True)
@@ -3908,6 +4087,7 @@ class LeafFlasherMainWindow(QMainWindow):
 
         def run():
             tstate = {"idx": -1, "t0": time.time(), "ema": 0.0, "last_ui": 0.0}
+            diag_out = {}
 
             def _emit_prog(i: int, t: int, lbl: str, d: int, tot: int):
                 now = time.time()
@@ -3934,10 +4114,87 @@ class LeafFlasherMainWindow(QMainWindow):
                     cancel_flag=lambda: self.is_cancelled,
                     proc_holder=self._active_proc,
                     status_cb=lambda m, inf: self.signals.status_changed.emit(m, inf),
+                    start_index=start_index,
+                    failure_info_out=diag_out,
                 )
+                self.resume_checkpoint = None
+                self.last_failure_diag = {}
                 self.signals.task_finished.emit("rom_flash", True, "ROM Flashing completed!")
             except Exception as e:
+                self.last_failure_diag = diag_out
+                if diag_out:
+                    self.resume_checkpoint = {
+                        "resume_index": int(diag_out.get("resume_index", 0)),
+                        "total_steps": int(diag_out.get("total_steps", 1)),
+                        "stopped_phase": str(diag_out.get("stopped_phase", "Bootloader")),
+                    }
                 self.signals.task_finished.emit("rom_flash", False, str(e))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _continue_rom_flash(self):
+        if not self.resume_checkpoint:
+            self._start_rom_flash(start_index=0)
+            return
+        idx = int(self.resume_checkpoint.get("resume_index", 0))
+        tot = int(self.resume_checkpoint.get("total_steps", 1))
+        ph = self.resume_checkpoint.get("stopped_phase", "Bootloader")
+        self.signals.log.emit(f"▶ Continuing ROM flash from Step {idx + 1}/{tot} ({ph} fail-safe)…")
+        self._start_rom_flash(start_index=idx)
+
+    def _reset_flash_checkpoint(self):
+        self.resume_checkpoint = None
+        self.last_failure_diag = {}
+        self.flash_fix_card.setVisible(False)
+        self.flash_prog_box.setVisible(False)
+        self.pbar_flash.setValue(0)
+        self.pbar_flash_file.setValue(0)
+        self._refresh_wizard_ui()
+        self.signals.log.emit("• Checkpoint cleared. Ready for a fresh ROM flash.")
+
+    def _auto_free_space_and_continue(self):
+        if not self.rom_items or self.busy_usb:
+            return
+        self.flash_fix_card.setVisible(False)
+        self.busy_usb = True
+        self._set_ui_busy(True, allow_flash_ctl=False)
+
+        def run():
+            try:
+                ok, msg = auto_free_logical_space(
+                    self.rom_items,
+                    self.plan_opts,
+                    log_cb=lambda m: self.signals.log.emit(m),
+                    proc_holder=self._active_proc,
+                    cancel_flag=lambda: self.is_cancelled,
+                )
+                if ok:
+                    QTimer.singleShot(0, self._continue_rom_flash)
+                else:
+                    self.signals.task_finished.emit("auto_free", False, msg)
+            except Exception as e:
+                self.signals.task_finished.emit("auto_free", False, str(e))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _switch_fastbootd_and_continue(self):
+        if self.busy_usb:
+            return
+        self.flash_fix_card.setVisible(False)
+        self.busy_usb = True
+        self._set_ui_busy(True, allow_flash_ctl=False)
+
+        def run():
+            try:
+                self.signals.log.emit("↻ Rebooting to FastbootD before resuming…")
+                ok, msg = fastboot_command(["reboot", "fastboot"], timeout=15.0, log_cb=lambda m: self.signals.log.emit(m))
+                if ok:
+                    time.sleep(2.5)
+                    QTimer.singleShot(0, self._continue_rom_flash)
+                else:
+                    self.signals.task_finished.emit("switch_fd", False, msg or "Failed rebooting to FastbootD")
+            except Exception as e:
+                self.signals.task_finished.emit("switch_fd", False, str(e))
 
         threading.Thread(target=run, daemon=True).start()
 
@@ -3957,6 +4214,16 @@ class LeafFlasherMainWindow(QMainWindow):
             else "Phase: Bootloader  •  Firmware & Boot Partitions"
         )
         self.lbl_flash_phase.setText(phase_txt)
+        if is_fd:
+            self.lbl_flash_hint_title.setText("FastbootD Stage Active  •  Keep USB Connected")
+            self.lbl_flash_hint_body.setText(
+                "Flashing dynamic partitions (system / vendor / product) inside userspace FastbootD. Phone rebooting to the orange/recovery-style screen is normal — do NOT unplug."
+            )
+        else:
+            self.lbl_flash_hint_title.setText("Bootloader Firmware Stage  •  Do Not Touch Phone")
+            self.lbl_flash_hint_body.setText(
+                "Do NOT unplug your USB cable, press hardware buttons, or manually reboot the phone while partitions are flashing."
+            )
         self.lbl_flash_file.setText(f"Current: {lbl}  ({format_bytes(d)} / {format_bytes(tot)})")
         self.lbl_flash_file_pct.setText(f"{file_pct}%")
         spd_part = f"  •  {speed:.1f} MB/s" if speed > 0.05 else ""
@@ -3990,9 +4257,15 @@ class LeafFlasherMainWindow(QMainWindow):
         self.lbl_single_target.setText(f"Target: {self.single_target_part}")
         self.chk_disable_avb.setVisible(self.single_target_part.lower().startswith("vbmeta"))
 
-    def _change_single_partition(self):
+    def _pick_partition_dialog(
+        self,
+        initial_target: str,
+        title: str = "Choose Target Partition",
+        anchor: Optional[QWidget] = None,
+        allow_slots: bool = True,
+    ) -> Optional[str]:
         dlg = QDialog(self)
-        dlg.setWindowTitle("Choose Partition")
+        dlg.setWindowTitle(title)
         dlg.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
         dlg.setAttribute(Qt.WA_TranslucentBackground)
         pw, ph = compute_popup_size(self, min_w=540, min_h=500)
@@ -4013,7 +4286,7 @@ class LeafFlasherMainWindow(QMainWindow):
         lay.setContentsMargins(20, 18, 20, 18)
 
         top = QHBoxLayout()
-        lbl_t = QLabel("Choose Target Partition")
+        lbl_t = QLabel(title)
         lbl_t.setStyleSheet("font-size: 16px; font-weight: 800; color: #F2F7F4;")
         btn_x = GlowButton("✕", glow_color="#8CA398")
         btn_x.setObjectName("InfoBtn")
@@ -4023,19 +4296,20 @@ class LeafFlasherMainWindow(QMainWindow):
         lay.addLayout(top)
 
         # Target Slot suffix selector (Auto / Slot A / Slot B)
-        cur_part = self.single_target_part
-        init_slot = "_b" if cur_part.endswith("_b") else ("_a" if cur_part.endswith("_a") else "")
+        cur_part = initial_target or "boot"
+        init_slot = "_b" if (allow_slots and cur_part.endswith("_b")) else ("_a" if (allow_slots and cur_part.endswith("_a")) else "")
         slot_suffix = [init_slot]
-        s_row = QHBoxLayout()
-        s_row.setSpacing(8)
         s_btns = {}
-        for s_lbl, s_val in (("Auto / Direct", ""), ("Slot A (_a)", "_a"), ("Slot B (_b)", "_b")):
-            sb = GlowButton(s_lbl)
-            sb.setObjectName("SmallChipBtn")
-            sb.setProperty("selected", s_val == init_slot)
-            s_row.addWidget(sb, 1)
-            s_btns[s_val] = sb
-        lay.addLayout(s_row)
+        if allow_slots:
+            s_row = QHBoxLayout()
+            s_row.setSpacing(8)
+            for s_lbl, s_val in (("Auto / Direct", ""), ("Slot A (_a)", "_a"), ("Slot B (_b)", "_b")):
+                sb = GlowButton(s_lbl)
+                sb.setObjectName("SmallChipBtn")
+                sb.setProperty("selected", s_val == init_slot)
+                s_row.addWidget(sb, 1)
+                s_btns[s_val] = sb
+            lay.addLayout(s_row)
 
         search = QLineEdit()
         search.setPlaceholderText("Search partition (boot, init_boot, dtbo, vendor_boot...)")
@@ -4077,7 +4351,7 @@ class LeafFlasherMainWindow(QMainWindow):
                 if q and q not in p.lower():
                     continue
                 display = p
-                if slot_suffix[0] and p not in ("super", "super_empty", "userdata", "metadata", "cache"):
+                if allow_slots and slot_suffix[0] and p not in ("super", "super_empty", "userdata", "metadata", "cache"):
                     display = f"{p}{slot_suffix[0]}"
                 filtered.append((p, display))
             has_match = any(d == chosen_part[0] or p == base_cur for p, d in filtered)
@@ -4113,20 +4387,27 @@ class LeafFlasherMainWindow(QMainWindow):
 
         btn = GlowButton("Select Partition")
         btn.setObjectName("PillPrimary")
+        result_val = [None]
 
         def choose():
             val = custom.text().strip() or chosen_part[0]
             if val:
-                self.single_target_part = val
-                self.lbl_single_target.setText(f"Target: {val}")
-                self.chk_disable_avb.setVisible(val.lower().startswith("vbmeta"))
+                result_val[0] = val
             dlg.accept()
 
         btn.clicked.connect(choose)
         lay.addWidget(btn)
 
-        animate_dialog_entrance(dlg, anchor=self.btn_chg_part, parent=self, keep_size=True)
-        dlg.exec()
+        enable_click_outside_dismiss(dlg, card)
+        animate_dialog_entrance(dlg, anchor=anchor or self.btn_chg_part, parent=self, keep_size=True)
+        return result_val[0] if dlg.exec() == QDialog.Accepted else None
+
+    def _change_single_partition(self):
+        val = self._pick_partition_dialog(self.single_target_part, title="Choose Target Partition", anchor=self.btn_chg_part)
+        if val:
+            self.single_target_part = val
+            self.lbl_single_target.setText(f"Target: {val}")
+            self.chk_disable_avb.setVisible(val.lower().startswith("vbmeta"))
 
     def _start_single_flash(self):
         if not self.single_img_path or not os.path.exists(self.single_img_path):
@@ -4186,7 +4467,12 @@ class LeafFlasherMainWindow(QMainWindow):
         self.lbl_single_pct.setText(f"{pct}%")
 
     def _open_zip_extractor(self):
-        p, _ = QFileDialog.getOpenFileName(self, "Select ROM .zip or payload.bin", "", "ROM Packages (*.zip *.bin);;All Files (*.*)")
+        p, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select ROM Archive or payload.bin",
+            "",
+            "ROM Packages (*.zip *.7z *.tar *.tar.gz *.tgz *.tar.xz *.txz *.tar.bz2 *.tbz2 *.tar.zst *.tzst *.gz *.xz *.bz2 *.zst *.bin);;All Files (*.*)",
+        )
         if not p:
             return
         dlg = ZipExtractorDialog(self, p, self.signals)
@@ -4508,9 +4794,9 @@ class LeafFlasherMainWindow(QMainWindow):
         self.btn_reb_bl.setTitle(tr("ui_bootloader", "Bootloader"))
         self.btn_reb_bl.setSubtitle(tr("ui_back_to_fastboot", "Reboot back into fastboot"))
         self.btn_reb_bl.setTag(tr("pc_tag_manual", "Manual"))
-        self.btn_reb_stay.setTitle(tr("ui_stay_here", "Stay Here"))
-        self.btn_reb_stay.setSubtitle(tr("ui_do_not_auto_restart", "Keep device in current mode"))
-        self.btn_reb_stay.setTag(tr("pc_tag_wait", "Wait"))
+        self.btn_reb_stay.setTitle(tr("ui_reboot_recovery", "Reboot Recovery"))
+        self.btn_reb_stay.setSubtitle(tr("ui_boot_into_recovery", "Boot straight into Recovery"))
+        self.btn_reb_stay.setTag(tr("pc_tag_recovery", "Recovery"))
 
         self.lbl_wipe_prompt.setText(tr("ui_pick_yes_when_changing_to_a_new_rom_pick_n", "Erase your old apps & data? Pick Yes when switching ROMs, or No when dirty-flashing an update."))
         self.btn_wipe_yes.setTitle(tr("ui_yes_clean_flash", "Yes • Clean Flash"))
@@ -4644,6 +4930,7 @@ class LeafFlasherMainWindow(QMainWindow):
         self.btn_cancel_sideload.setVisible(False)
         self.btn_cmd_cancel.setVisible(False)
         self.btn_cancel_logs.setVisible(False)
+        self.flash_hints_box.setVisible(False)
         self.unpack_box.setVisible(False)
         for row_w, _, _, _ in self.unpack_worker_rows:
             row_w.setVisible(False)
@@ -4651,6 +4938,19 @@ class LeafFlasherMainWindow(QMainWindow):
             self.rom_unpacked_dir = ""
             self.lbl_rom_path.setVisible(True)
             self.lbl_rom_path.setText(tr("ui_pick_a_rom_zip_or_an_extracted_folder", "Pick a ROM .zip, payload.bin, or an extracted folder"))
+        if name == "rom_flash" and not ok and self.resume_checkpoint is not None:
+            diag = self.last_failure_diag or {}
+            cp = self.resume_checkpoint
+            self.lbl_fix_title.setText(diag.get("title") or "Flashing Interrupted")
+            self.lbl_fix_body.setText(diag.get("explanation") or msg)
+            self.btn_fix_auto_space.setVisible(bool(diag.get("can_auto_fix_space")))
+            self.btn_fix_switch_fd.setVisible(bool(diag.get("can_switch_fastbootd")))
+            self.btn_continue_flash.setText(
+                f"Continue Flashing (Step {cp['resume_index'] + 1}/{cp['total_steps']})"
+            )
+            self.flash_fix_card.setVisible(True)
+        elif name == "rom_flash" and ok:
+            self.flash_fix_card.setVisible(False)
         if not ok:
             self._set_pbar_failed(self.pbar_flash, True)
             self._set_pbar_failed(self.pbar_flash_file, True)

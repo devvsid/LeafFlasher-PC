@@ -83,10 +83,45 @@ class ExtraOverride:
 @dataclass
 class FlashPlanOptions:
     slot_mode: str = "a"  # "a", "b", "ab"
-    reboot_after: str = "system"  # "system", "bootloader", "stay"
+    reboot_after: str = "system"  # "system", "bootloader", "recovery"
     wipe_data: bool = False
     extra_files: List[ExtraOverride] = field(default_factory=list)
     disable_verity: bool = False
+    excluded_stems: set = field(default_factory=set)
+    delete_logical_partitions: List[str] = field(default_factory=list)
+
+
+COMMON_DELETABLE_LOGICAL_PARTITIONS = [
+    "product", "system_ext", "odm", "odm_dlkm", "vendor_dlkm",
+    "system_dlkm", "mi_ext", "my_product", "my_heytap",
+    "my_stock", "my_preload", "my_bigball", "my_carrier", "my_region",
+]
+
+
+def is_known_partition_filename(filename: str) -> bool:
+    stem = normalize_stem(filename)
+    if not stem:
+        return False
+    known_pool = set(COMMON_PARTITIONS) | set(CORE_ORDER) | set(LOGICAL_ORDER) | LOGICAL_PARTITIONS | SINGLE_SLOT_ONLY
+    if stem in known_pool or stem.startswith("vbmeta_") or stem.startswith("my_") or stem.startswith("preloader"):
+        return True
+    for known in known_pool:
+        if stem.startswith(known + "_"):
+            return True
+    return False
+
+
+def compute_safe_resume_index(
+    steps: List[Tuple[str, RomPartitionItem, bool, bool]],
+    stopped_idx: int,
+) -> int:
+    """Rewind up to 2 steps strictly within the stopped phase (never crossing Bootloader <-> FastbootD)."""
+    if not steps:
+        return 0
+    clamped = max(0, min(stopped_idx, len(steps) - 1))
+    stopped_need_fd = steps[clamped][2]
+    phase_first = next((i for i, st in enumerate(steps) if st[2] == stopped_need_fd), 0)
+    return max(phase_first, clamped - 2)
 
 
 def guess_partition_from_filename(filename: str) -> str:
@@ -289,11 +324,14 @@ def merge_rom_items_with_overrides(
     rom_items: List[RomPartitionItem],
     options: FlashPlanOptions,
 ) -> Dict[str, RomPartitionItem]:
-    item_map: Dict[str, RomPartitionItem] = {i.stem: i for i in rom_items}
+    excluded = {s.lower().strip() for s in (options.excluded_stems or set()) if s}
+    item_map: Dict[str, RomPartitionItem] = {i.stem: i for i in rom_items if i.stem.lower() not in excluded}
     for ov in options.extra_files:
         stem = ov.target_stem
         if stem == "super_empty" or "super_empty" in os.path.basename(ov.file_path).lower():
             stem = "super_empty"
+        if stem.lower() in excluded:
+            continue
         item_map[stem] = RomPartitionItem(
             stem=stem,
             file_path=ov.file_path,
@@ -372,6 +410,44 @@ def plan_rom_flash_steps(
     return ordered_bl, steps
 
 
+def auto_free_logical_space(
+    rom_items: List[RomPartitionItem],
+    options: FlashPlanOptions,
+    log_cb: Callable[[str], None],
+    proc_holder: Optional[list] = None,
+    cancel_flag: Optional[Callable[[], bool]] = None,
+) -> Tuple[bool, str]:
+    """Delete unused/opposite-slot logical partitions inside FastbootD to free space in super."""
+    if proc_holder is None:
+        proc_holder = [None]
+    info, _ = _wait_for_fastboot(expected_fastbootd=None, timeout_sec=10.0, log_cb=log_cb, cancel_flag=cancel_flag)
+    if not info.is_userspace:
+        log_cb("↻ Rebooting device to FastbootD to free dynamic partition space…")
+        fastboot_command(["reboot", "fastboot"], timeout=12.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+        time.sleep(2.0)
+        info, _ = _wait_for_fastboot(expected_fastbootd=True, timeout_sec=50.0, log_cb=log_cb, cancel_flag=cancel_flag)
+        if not info.is_userspace:
+            return False, "Could not enter FastbootD mode"
+
+    active_slot = "b" if options.slot_mode == "b" else "a"
+    opp_slot = "a" if active_slot == "b" else "b"
+    item_map = merge_rom_items_with_overrides(rom_items, options)
+    present_stems = {s.lower() for s in item_map.keys()}
+
+    fastboot_command(["snapshot-update", "cancel"], timeout=10.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+    for lstem in ("system", "system_ext", "product", "vendor", "vendor_dlkm", "odm_dlkm", "odm", "system_dlkm"):
+        fastboot_command(["delete-logical-partition", f"{lstem}_{opp_slot}"], timeout=8.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+
+    for unused in COMMON_DELETABLE_LOGICAL_PARTITIONS:
+        if unused not in present_stems:
+            fastboot_command(["delete-logical-partition", f"{unused}_{active_slot}"], timeout=8.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+            fastboot_command(["delete-logical-partition", f"{unused}_{opp_slot}"], timeout=8.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+            fastboot_command(["delete-logical-partition", unused], timeout=8.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+
+    log_cb("✓ Dynamic logical space freed inside FastbootD")
+    return True, "OK"
+
+
 def execute_rom_flash(
     rom_items: List[RomPartitionItem],
     options: FlashPlanOptions,
@@ -381,13 +457,15 @@ def execute_rom_flash(
     cancel_flag: Callable[[], bool],
     proc_holder: Optional[list] = None,
     status_cb: Optional[Callable[[DeviceMode, Optional[DeviceInfo]], None]] = None,
+    start_index: int = 0,
+    failure_info_out: Optional[dict] = None,
 ):
-    # Apply extra overrides
+    # Apply extra overrides & exclusions
     item_map = merge_rom_items_with_overrides(rom_items, options)
 
     all_items = list(item_map.values())
     if not all_items:
-        raise ValueError("No partition images found to flash")
+        raise ValueError("No partition images found to flash (check image exclusions)")
     for it in all_items:
         if not os.path.isfile(it.file_path) or os.path.getsize(it.file_path) <= 0:
             raise FileNotFoundError(f"Missing or empty partition image: {it.file_path}")
@@ -437,11 +515,14 @@ def execute_rom_flash(
     )
 
     total_steps = max(1, len(steps))
+    clamped_start = max(0, min(start_index, total_steps - 1)) if steps else 0
     in_fastbootd = info.is_userspace
-    logical_pre_reset_done = False
+    logical_pre_reset_done = (clamped_start > 0 and in_fastbootd)
+    user_logical_deletes_done = (clamped_start > 0)
+    last_idx = clamped_start
 
-    # Switch to Bootloader first if currently in FastbootD and we have Bootloader items
-    if ordered_bl and in_fastbootd:
+    remaining_bl = any(not st[2] for st in steps[clamped_start:]) if steps else False
+    if remaining_bl and in_fastbootd:
         log_cb("↻ Rebooting from FastbootD to Bootloader…")
         if status_cb:
             status_cb(DeviceMode.RECONNECTING, DeviceInfo(product="Switching to Bootloader…"))
@@ -452,125 +533,207 @@ def execute_rom_flash(
         if status_cb:
             status_cb(DeviceMode.FASTBOOTD if in_fastbootd else DeviceMode.BOOTLOADER, info)
 
-    # Step 1 (Android RomZipExtractor): Set initial active slot BEFORE flashing firmware!
-    if info.current_slot:
+    if clamped_start == 0 and info.current_slot and not in_fastbootd:
         log_cb(f"• Setting initial active slot to {active_slot.upper()}…")
         fastboot_command(["set_active", active_slot], timeout=12.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
 
-    for idx, (target_part, item, need_fd, is_wipe_super) in enumerate(steps):
-        while pause_flag():
+    def _run_user_logical_deletes():
+        nonlocal user_logical_deletes_done
+        if user_logical_deletes_done:
+            return
+        user_logical_deletes_done = True
+        deletes = [d.strip().lower() for d in (options.delete_logical_partitions or []) if d and d.strip()]
+        if not deletes:
+            return
+        log_cb(f"• Deleting user-selected logical partitions ({', '.join(deletes)})…")
+        fastboot_command(["snapshot-update", "cancel"], timeout=10.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+        for p in deletes:
+            targets = [p] if (p.endswith("_a") or p.endswith("_b")) else [f"{p}_a", f"{p}_b", p]
+            for dt in targets:
+                fastboot_command(["delete-logical-partition", dt], timeout=8.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+
+    try:
+        for idx in range(clamped_start, len(steps)):
+            last_idx = idx
+            target_part, item, need_fd, is_wipe_super = steps[idx]
+            while pause_flag():
+                if cancel_flag():
+                    raise InterruptedError("Flashing cancelled")
+                time.sleep(0.25)
             if cancel_flag():
                 raise InterruptedError("Flashing cancelled")
-            time.sleep(0.25)
-        if cancel_flag():
-            raise InterruptedError("Flashing cancelled")
 
-        if need_fd and not in_fastbootd:
-            log_cb("↻ Rebooting to FastbootD for dynamic partitions…")
-            if status_cb:
-                status_cb(DeviceMode.RECONNECTING, DeviceInfo(product="Switching to FastbootD…"))
-            fastboot_command(["reboot", "fastboot"], timeout=12.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
-            time.sleep(2.0)
-            info, _ = _wait_for_fastboot(expected_fastbootd=True, timeout_sec=50.0, log_cb=log_cb, cancel_flag=cancel_flag)
-            if not info.is_userspace:
-                raise RuntimeError("Device reconnected in Bootloader instead of userspace FastbootD.")
-            in_fastbootd = True
-            if status_cb:
-                status_cb(DeviceMode.FASTBOOTD, info)
-
-        if is_wipe_super:
-            log_cb(f"🍃 [{idx + 1}/{total_steps}] Wipe super ({os.path.basename(item.file_path)})")
-            ok, msg = _wipe_super_fastbootd(
-                item.file_path, log_cb,
-                progress_cb=lambda d, t, i=idx: progress_cb(i, total_steps, "wipe-super", d, t),
-                proc_holder=proc_holder,
-                cancel_flag=cancel_flag,
-            )
-            if not ok:
-                raise RuntimeError(f"Failed wiping super: {msg}")
-            logical_pre_reset_done = True
-            continue
-
-        if need_fd and item.stem != "super":
-            if not logical_pre_reset_done:
-                logical_pre_reset_done = True
-                opp_slot = "b" if active_slot == "a" else "a"
-                fastboot_command(["snapshot-update", "cancel"], timeout=10.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
-                for lstem in LOGICAL_ORDER:
-                    fastboot_command(["delete-logical-partition", f"{lstem}_{opp_slot}"], timeout=8.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
-            target_sz = _compute_target_partition_size(item.file_path)
-            _prepare_logical_partition(target_part, target_sz, active_slot, log_cb, proc_holder=proc_holder, cancel_flag=cancel_flag)
-
-        log_cb(f"🍃 [{idx + 1}/{total_steps}] Flash {target_part}")
-        ok, msg = fastboot_flash_file(
-            partition=target_part,
-            file_path=item.file_path,
-            disable_verity=options.disable_verity,
-            log_cb=log_cb,
-            progress_cb=lambda d, t, i=idx, lbl=target_part: progress_cb(i, total_steps, lbl, d, t),
-            proc_holder=proc_holder,
-            cancel_flag=cancel_flag,
-        )
-
-        # Dynamic partition space recovery in FastbootD
-        if not ok and need_fd and any(k in msg.lower() for k in ("no space", "not enough space")):
-            opp = "b" if active_slot == "a" else "a"
-            log_cb(f"  ↻ Freeing opposite slot ({opp.upper()}) space in FastbootD…")
-            for lstem in ("product", "system_ext", "system", "vendor", "vendor_dlkm", "odm_dlkm", "odm"):
-                fastboot_command(["delete-logical-partition", f"{lstem}_{opp}"], timeout=8.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
-            target_sz = _compute_target_partition_size(item.file_path)
-            fastboot_command(["resize-logical-partition", target_part, str(target_sz)], timeout=15.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
-            ok, msg = fastboot_flash_file(
-                partition=target_part,
-                file_path=item.file_path,
-                disable_verity=options.disable_verity,
-                log_cb=log_cb,
-                progress_cb=lambda d, t, i=idx, lbl=target_part: progress_cb(i, total_steps, lbl, d, t),
-                proc_holder=proc_holder,
-                cancel_flag=cancel_flag,
-            )
-
-        if not ok and not need_fd and any(k in msg.lower() for k in ("fastbootd", "is logical", "not allowed in lock")):
-            log_cb(f"  ↻ {target_part} requires FastbootD; switching to FastbootD…")
-            if status_cb:
-                status_cb(DeviceMode.RECONNECTING, DeviceInfo(product="Switching to FastbootD…"))
-            fastboot_command(["reboot", "fastboot"], timeout=12.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
-            time.sleep(2.0)
-            info, _ = _wait_for_fastboot(expected_fastbootd=True, timeout_sec=50.0, log_cb=log_cb, cancel_flag=cancel_flag)
-            if not info.is_userspace:
-                raise RuntimeError("Device reconnected in Bootloader instead of userspace FastbootD.")
-            in_fastbootd = True
-            if status_cb:
-                status_cb(DeviceMode.FASTBOOTD, info)
-            target_sz = _compute_target_partition_size(item.file_path)
-            _prepare_logical_partition(target_part, target_sz, active_slot, log_cb, proc_holder=proc_holder, cancel_flag=cancel_flag)
-            ok, msg = fastboot_flash_file(
-                partition=target_part,
-                file_path=item.file_path,
-                disable_verity=options.disable_verity,
-                log_cb=log_cb,
-                progress_cb=lambda d, t, i=idx, lbl=target_part: progress_cb(i, total_steps, lbl, d, t),
-                proc_holder=proc_holder,
-                cancel_flag=cancel_flag,
-            )
-
-        if not ok:
-            raise RuntimeError(f"Failed flashing {target_part}: {msg}")
-        log_cb(f"✓ Flashed {target_part}")
-
-        # Pixel bootloader / radio reload before OS partitions
-        if item.stem in ("bootloader", "radio") and idx + 1 < len(steps):
-            nxt_stem = steps[idx + 1][1].stem
-            if nxt_stem not in ("bootloader", "radio") and not steps[idx + 1][2]:
-                log_cb("↻ Reloading bootloader after firmware update…")
+            if need_fd and not in_fastbootd:
+                log_cb("↻ Rebooting to FastbootD for dynamic partitions…")
                 if status_cb:
-                    status_cb(DeviceMode.RECONNECTING, DeviceInfo(product="Reloading Bootloader…"))
-                fastboot_command(["reboot", "bootloader"], timeout=10.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+                    status_cb(DeviceMode.RECONNECTING, DeviceInfo(product="Switching to FastbootD…"))
+                fastboot_command(["reboot", "fastboot"], timeout=12.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
                 time.sleep(2.0)
-                info, _ = _wait_for_fastboot(expected_fastbootd=False, timeout_sec=45.0, log_cb=log_cb, cancel_flag=cancel_flag)
-                in_fastbootd = False
+                info, _ = _wait_for_fastboot(expected_fastbootd=True, timeout_sec=50.0, log_cb=log_cb, cancel_flag=cancel_flag)
+                if not info.is_userspace:
+                    raise RuntimeError("Device reconnected in Bootloader instead of userspace FastbootD.")
+                in_fastbootd = True
                 if status_cb:
-                    status_cb(DeviceMode.BOOTLOADER, info)
+                    status_cb(DeviceMode.FASTBOOTD, info)
+                _run_user_logical_deletes()
+            elif need_fd and in_fastbootd and not user_logical_deletes_done:
+                _run_user_logical_deletes()
+
+            if is_wipe_super:
+                log_cb(f"🍃 [{idx + 1}/{total_steps}] Wipe super ({os.path.basename(item.file_path)})")
+                ok, msg = _wipe_super_fastbootd(
+                    item.file_path, log_cb,
+                    progress_cb=lambda d, t, i=idx: progress_cb(i, total_steps, "wipe-super", d, t),
+                    proc_holder=proc_holder,
+                    cancel_flag=cancel_flag,
+                )
+                if not ok:
+                    raise RuntimeError(f"Failed wiping super: {msg}")
+                logical_pre_reset_done = True
+                continue
+
+            if need_fd and item.stem != "super":
+                if not logical_pre_reset_done:
+                    logical_pre_reset_done = True
+                    opp_slot = "b" if active_slot == "a" else "a"
+                    fastboot_command(["snapshot-update", "cancel"], timeout=10.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+                    for lstem in LOGICAL_ORDER:
+                        fastboot_command(["delete-logical-partition", f"{lstem}_{opp_slot}"], timeout=8.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+                target_sz = _compute_target_partition_size(item.file_path)
+                _prepare_logical_partition(target_part, target_sz, active_slot, log_cb, proc_holder=proc_holder, cancel_flag=cancel_flag)
+
+            log_cb(f"🍃 [{idx + 1}/{total_steps}] Flash {target_part}")
+            ok, msg = fastboot_flash_file(
+                partition=target_part,
+                file_path=item.file_path,
+                disable_verity=options.disable_verity,
+                log_cb=log_cb,
+                progress_cb=lambda d, t, i=idx, lbl=target_part: progress_cb(i, total_steps, lbl, d, t),
+                proc_holder=proc_holder,
+                cancel_flag=cancel_flag,
+            )
+
+            # Dynamic partition space recovery in FastbootD
+            if not ok and need_fd and any(k in msg.lower() for k in ("no space", "not enough space")):
+                opp = "b" if active_slot == "a" else "a"
+                log_cb(f"  ↻ Freeing opposite slot ({opp.upper()}) space in FastbootD…")
+                for lstem in ("product", "system_ext", "system", "vendor", "vendor_dlkm", "odm_dlkm", "odm"):
+                    fastboot_command(["delete-logical-partition", f"{lstem}_{opp}"], timeout=8.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+                target_sz = _compute_target_partition_size(item.file_path)
+                fastboot_command(["resize-logical-partition", target_part, str(target_sz)], timeout=15.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+                ok, msg = fastboot_flash_file(
+                    partition=target_part,
+                    file_path=item.file_path,
+                    disable_verity=options.disable_verity,
+                    log_cb=log_cb,
+                    progress_cb=lambda d, t, i=idx, lbl=target_part: progress_cb(i, total_steps, lbl, d, t),
+                    proc_holder=proc_holder,
+                    cancel_flag=cancel_flag,
+                )
+
+            if not ok and not need_fd and any(k in msg.lower() for k in ("fastbootd", "is logical", "not allowed in lock")):
+                log_cb(f"  ↻ {target_part} requires FastbootD; switching to FastbootD…")
+                if status_cb:
+                    status_cb(DeviceMode.RECONNECTING, DeviceInfo(product="Switching to FastbootD…"))
+                fastboot_command(["reboot", "fastboot"], timeout=12.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+                time.sleep(2.0)
+                info, _ = _wait_for_fastboot(expected_fastbootd=True, timeout_sec=50.0, log_cb=log_cb, cancel_flag=cancel_flag)
+                if not info.is_userspace:
+                    raise RuntimeError("Device reconnected in Bootloader instead of userspace FastbootD.")
+                in_fastbootd = True
+                if status_cb:
+                    status_cb(DeviceMode.FASTBOOTD, info)
+                target_sz = _compute_target_partition_size(item.file_path)
+                _prepare_logical_partition(target_part, target_sz, active_slot, log_cb, proc_holder=proc_holder, cancel_flag=cancel_flag)
+                ok, msg = fastboot_flash_file(
+                    partition=target_part,
+                    file_path=item.file_path,
+                    disable_verity=options.disable_verity,
+                    log_cb=log_cb,
+                    progress_cb=lambda d, t, i=idx, lbl=target_part: progress_cb(i, total_steps, lbl, d, t),
+                    proc_holder=proc_holder,
+                    cancel_flag=cancel_flag,
+                )
+
+            if not ok:
+                raise RuntimeError(f"Failed flashing {target_part}: {msg}")
+            log_cb(f"✓ Flashed {target_part}")
+
+            # Pixel bootloader / radio reload before OS partitions
+            if item.stem in ("bootloader", "radio") and idx + 1 < len(steps):
+                nxt_stem = steps[idx + 1][1].stem
+                if nxt_stem not in ("bootloader", "radio") and not steps[idx + 1][2]:
+                    log_cb("↻ Reloading bootloader after firmware update…")
+                    if status_cb:
+                        status_cb(DeviceMode.RECONNECTING, DeviceInfo(product="Reloading Bootloader…"))
+                    fastboot_command(["reboot", "bootloader"], timeout=10.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+                    time.sleep(2.0)
+                    info, _ = _wait_for_fastboot(expected_fastbootd=False, timeout_sec=45.0, log_cb=log_cb, cancel_flag=cancel_flag)
+                    in_fastbootd = False
+                    if status_cb:
+                        status_cb(DeviceMode.BOOTLOADER, info)
+
+        # If options.delete_logical_partitions was set without dynamic flash steps, ensure deletion still runs cleanly
+        if not user_logical_deletes_done and (options.delete_logical_partitions or []):
+            if not in_fastbootd:
+                fastboot_command(["reboot", "fastboot"], timeout=12.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+                time.sleep(2.0)
+                info, _ = _wait_for_fastboot(expected_fastbootd=True, timeout_sec=50.0, log_cb=log_cb, cancel_flag=cancel_flag)
+                in_fastbootd = info.is_userspace
+            _run_user_logical_deletes()
+    except Exception as exc:
+        if failure_info_out is not None:
+            safe_idx = compute_safe_resume_index(steps, last_idx)
+            low_err = str(exc).lower()
+            is_cancel = isinstance(exc, InterruptedError)
+            phase_label = "FastbootD" if (steps and steps[last_idx][2]) else "Bootloader"
+            if any(k in low_err for k in ("no space", "not enough space", "resize")):
+                diag = {
+                    "kind": "NO_SPACE",
+                    "title": "Not Enough Dynamic Partition Space",
+                    "explanation": "Super ran out of space. Custom ROM: attach super_empty.img. Port ROM: delete unused logical partitions or use Auto-Free Space & Continue.",
+                    "can_auto_fix_space": True,
+                    "can_switch_fastbootd": False,
+                    "resume_index": safe_idx,
+                    "total_steps": total_steps,
+                    "stopped_phase": phase_label,
+                }
+            elif any(k in low_err for k in ("not found", "does not exist", "is logical", "fastbootd")):
+                diag = {
+                    "kind": "PARTITION_NOT_FOUND",
+                    "title": "Partition Not Found / FastbootD Required",
+                    "explanation": "Switch to FastbootD mode or verify target partition mapping in Extra Files, then click Continue Flashing.",
+                    "can_auto_fix_space": False,
+                    "can_switch_fastbootd": not in_fastbootd,
+                    "resume_index": safe_idx,
+                    "total_steps": total_steps,
+                    "stopped_phase": phase_label,
+                }
+            elif "lock" in low_err or "not allowed" in low_err:
+                diag = {
+                    "kind": "LOCKED",
+                    "title": "Bootloader Locked / Write Blocked",
+                    "explanation": "Unlock the bootloader first before flashing images.",
+                    "can_auto_fix_space": False,
+                    "can_switch_fastbootd": False,
+                    "resume_index": safe_idx,
+                    "total_steps": total_steps,
+                    "stopped_phase": phase_label,
+                }
+            else:
+                diag = {
+                    "kind": "CANCELLED" if is_cancel else "ERROR",
+                    "title": "Flashing Stopped" if is_cancel else "Flashing Interrupted",
+                    "explanation": f"{exc}. Continue safely from step {safe_idx + 1}/{total_steps} ({phase_label} phase fail-safe).",
+                    "can_auto_fix_space": False,
+                    "can_switch_fastbootd": False,
+                    "resume_index": safe_idx,
+                    "total_steps": total_steps,
+                    "stopped_phase": phase_label,
+                }
+            failure_info_out.clear()
+            failure_info_out.update(diag)
+        raise
 
     # Set active slot
     if info.current_slot:
@@ -593,4 +756,5 @@ def execute_rom_flash(
         log_cb("↻ Rebooting phone to Bootloader…")
         fastboot_command(["reboot", "bootloader"], timeout=10.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
     else:
-        log_cb("✓ Finished! Staying in current mode.")
+        log_cb("↻ Rebooting phone to Recovery…")
+        fastboot_command(["reboot", "recovery"], timeout=10.0, proc_holder=proc_holder, cancel_flag=cancel_flag)

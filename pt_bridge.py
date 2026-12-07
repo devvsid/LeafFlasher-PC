@@ -406,7 +406,7 @@ def fastboot_flash_file(
 
     def _ticker():
         while True:
-            time.sleep(0.12)
+            time.sleep(0.06)
             with lock:
                 if state["done"]:
                     break
