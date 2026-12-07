@@ -61,7 +61,7 @@ Flash Android ROMs, `payload.bin` OTAs, `.img` partitions, and Recovery `.zip` p
   4. **dm-verity:** Keep **Keep Default** for normal ROMs, or select **Yes** to pass `--disable-verity --disable-verification` for GSIs and port ROMs.
 - Review your choices on **Step 5 (Summary)** and tap **Start Flashing**.
 - Live hints above the progress bar remind you not to unplug USB and explain Bootloader → **FastbootD** screen switches so you never panic during dynamic partition flashing.
-- If stopped or an error occurs (such as out of `super` space), use the **Fix This Error** suggestion (**Auto-Free Logical Space & Continue** or **Switch to FastbootD & Continue**) or tap **Continue Flashing** to resume safely within the current phase (no unnecessary Bootloader re-flashes).
+- If an error occurs (such as out of `super` space), use the **Fix This Error** suggestion (**Auto-Free Logical Space** or **Switch to FastbootD**) before tapping **Start Flashing** again.
 - A high-visibility upper **Success / Failed** banner appears across tabs and automatically fades out after 5 seconds. Tap anywhere outside popups to dismiss them.
 
 ---

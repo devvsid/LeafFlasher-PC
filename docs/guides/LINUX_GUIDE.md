@@ -90,7 +90,7 @@ Unplug and replug your phone after reloading `udev`.
    - **Files (`3`):** *(Optional)* Attach `super_empty.img` or a patched Magisk / KernelSU `boot.img` / `init_boot.img` (unrecognized filenames prompt you to pick the partition), or choose unused Port ROM logical partitions to remove in FastbootD.
    - **Verity (`4`):** Keep **Default** unless a GSI or port ROM requires disabling `dm-verity`.
 4. Review choices on **Summary (`5`)** and click **Start Flashing**.
-5. Non-panic hints explain Bootloader vs **FastbootD** screen switches; if interrupted, use **Continue Flashing** (same-phase fail-safe) or 1-click **Fix This Error** helpers. Upper banners automatically fade after 5 seconds and popups dismiss when clicking anywhere outside.
+5. Non-panic hints explain Bootloader vs **FastbootD** screen switches; if a failure happens, 1-click **Fix This Error** helpers clean logical space or switch to FastbootD cleanly. Upper banners automatically fade after 5 seconds and popups dismiss when clicking anywhere outside.
 
 ---
 

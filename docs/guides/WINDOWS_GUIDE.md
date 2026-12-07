@@ -61,7 +61,7 @@ Leaf Flasher includes a built-in **USB Driver Self-Checkup**:
    - **Verity (`4`):** Pick **Keep Default** for standard ROMs, or **Yes** for custom GSIs / port ROMs needing disabled dm-verity.
 4. Confirm everything on **Summary (`5`)** and click **Start Flashing**.
 5. Clear non-panic hints above progress explain Bootloader firmware vs **FastbootD** dynamic partitions (`system`, `vendor`, `product`, `odm`, `*_dlkm`). Keep USB plugged in until complete.
-6. If paused/failed, click **Continue Flashing** to resume safely inside the stopped phase (without re-flashing Bootloader), or use **Fix This Error** (**Auto-Free Space & Continue** / **Switch to FastbootD & Continue**). Upper **Success / Failed** banners auto-fade after 5 seconds, and clicking anywhere outside a popup dismisses it.
+6. If an error occurs, use **Fix This Error** (**Auto-Free Logical Space** or **Switch to FastbootD**) before retrying. Upper **Success / Failed** banners auto-fade after 5 seconds, and clicking anywhere outside a popup dismisses it.
 7. After flashing finishes cleanly, you can optionally delete the unpacked temporary folder to free disk space.
 
 ---
