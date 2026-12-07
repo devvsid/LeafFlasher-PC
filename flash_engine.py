@@ -111,19 +111,6 @@ def is_known_partition_filename(filename: str) -> bool:
     return False
 
 
-def compute_safe_resume_index(
-    steps: List[Tuple[str, RomPartitionItem, bool, bool]],
-    stopped_idx: int,
-) -> int:
-    """Rewind up to 2 steps strictly within the stopped phase (never crossing Bootloader <-> FastbootD)."""
-    if not steps:
-        return 0
-    clamped = max(0, min(stopped_idx, len(steps) - 1))
-    stopped_need_fd = steps[clamped][2]
-    phase_first = next((i for i, st in enumerate(steps) if st[2] == stopped_need_fd), 0)
-    return max(phase_first, clamped - 2)
-
-
 def guess_partition_from_filename(filename: str) -> str:
     stem = normalize_stem(filename)
     if stem == "super_empty" or "super_empty" in stem:
@@ -457,7 +444,6 @@ def execute_rom_flash(
     cancel_flag: Callable[[], bool],
     proc_holder: Optional[list] = None,
     status_cb: Optional[Callable[[DeviceMode, Optional[DeviceInfo]], None]] = None,
-    start_index: int = 0,
     failure_info_out: Optional[dict] = None,
 ):
     # Apply extra overrides & exclusions
@@ -498,10 +484,11 @@ def execute_rom_flash(
 
     slotted_override: Dict[str, bool] = {}
     if is_ab:
+        vmap_has_slot_keys = any(k.startswith("has-slot:") for k in vmap.keys())
         for it in all_items:
             if it.stem not in SINGLE_SLOT_ONLY and not it.flash_in_fastbootd:
                 hs = vmap.get(f"has-slot:{it.stem}", "").lower()
-                if not hs:
+                if not hs and not vmap_has_slot_keys:
                     hs = fastboot_getvar(f"has-slot:{it.stem}", timeout=2.0, cancel_flag=cancel_flag).lower()
                 if hs in ("yes", "no"):
                     slotted_override[it.stem] = (hs == "yes")
@@ -515,14 +502,11 @@ def execute_rom_flash(
     )
 
     total_steps = max(1, len(steps))
-    clamped_start = max(0, min(start_index, total_steps - 1)) if steps else 0
     in_fastbootd = info.is_userspace
-    logical_pre_reset_done = (clamped_start > 0 and in_fastbootd)
-    user_logical_deletes_done = (clamped_start > 0)
-    last_idx = clamped_start
+    logical_pre_reset_done = False
+    user_logical_deletes_done = False
 
-    remaining_bl = any(not st[2] for st in steps[clamped_start:]) if steps else False
-    if remaining_bl and in_fastbootd:
+    if ordered_bl and in_fastbootd:
         log_cb("↻ Rebooting from FastbootD to Bootloader…")
         if status_cb:
             status_cb(DeviceMode.RECONNECTING, DeviceInfo(product="Switching to Bootloader…"))
@@ -533,7 +517,7 @@ def execute_rom_flash(
         if status_cb:
             status_cb(DeviceMode.FASTBOOTD if in_fastbootd else DeviceMode.BOOTLOADER, info)
 
-    if clamped_start == 0 and info.current_slot and not in_fastbootd:
+    if info.current_slot and not in_fastbootd:
         log_cb(f"• Setting initial active slot to {active_slot.upper()}…")
         fastboot_command(["set_active", active_slot], timeout=12.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
 
@@ -553,9 +537,7 @@ def execute_rom_flash(
                 fastboot_command(["delete-logical-partition", dt], timeout=8.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
 
     try:
-        for idx in range(clamped_start, len(steps)):
-            last_idx = idx
-            target_part, item, need_fd, is_wipe_super = steps[idx]
+        for idx, (target_part, item, need_fd, is_wipe_super) in enumerate(steps):
             while pause_flag():
                 if cancel_flag():
                     raise InterruptedError("Flashing cancelled")
@@ -682,32 +664,23 @@ def execute_rom_flash(
                 in_fastbootd = info.is_userspace
             _run_user_logical_deletes()
     except Exception as exc:
-        if failure_info_out is not None:
-            safe_idx = compute_safe_resume_index(steps, last_idx)
+        if failure_info_out is not None and not isinstance(exc, InterruptedError):
             low_err = str(exc).lower()
-            is_cancel = isinstance(exc, InterruptedError)
-            phase_label = "FastbootD" if (steps and steps[last_idx][2]) else "Bootloader"
             if any(k in low_err for k in ("no space", "not enough space", "resize")):
                 diag = {
                     "kind": "NO_SPACE",
                     "title": "Not Enough Dynamic Partition Space",
-                    "explanation": "Super ran out of space. Custom ROM: attach super_empty.img. Port ROM: delete unused logical partitions or use Auto-Free Space & Continue.",
+                    "explanation": "Super ran out of space. Custom ROM: attach super_empty.img. Port ROM: use Auto-Free Logical Space or select unused logical partitions to remove before flashing again.",
                     "can_auto_fix_space": True,
                     "can_switch_fastbootd": False,
-                    "resume_index": safe_idx,
-                    "total_steps": total_steps,
-                    "stopped_phase": phase_label,
                 }
             elif any(k in low_err for k in ("not found", "does not exist", "is logical", "fastbootd")):
                 diag = {
                     "kind": "PARTITION_NOT_FOUND",
                     "title": "Partition Not Found / FastbootD Required",
-                    "explanation": "Switch to FastbootD mode or verify target partition mapping in Extra Files, then click Continue Flashing.",
+                    "explanation": "Switch to FastbootD mode or verify target partition mapping in Extra Files, then start flashing again.",
                     "can_auto_fix_space": False,
                     "can_switch_fastbootd": not in_fastbootd,
-                    "resume_index": safe_idx,
-                    "total_steps": total_steps,
-                    "stopped_phase": phase_label,
                 }
             elif "lock" in low_err or "not allowed" in low_err:
                 diag = {
@@ -716,20 +689,14 @@ def execute_rom_flash(
                     "explanation": "Unlock the bootloader first before flashing images.",
                     "can_auto_fix_space": False,
                     "can_switch_fastbootd": False,
-                    "resume_index": safe_idx,
-                    "total_steps": total_steps,
-                    "stopped_phase": phase_label,
                 }
             else:
                 diag = {
-                    "kind": "CANCELLED" if is_cancel else "ERROR",
-                    "title": "Flashing Stopped" if is_cancel else "Flashing Interrupted",
-                    "explanation": f"{exc}. Continue safely from step {safe_idx + 1}/{total_steps} ({phase_label} phase fail-safe).",
+                    "kind": "ERROR",
+                    "title": "Flashing Failed",
+                    "explanation": str(exc),
                     "can_auto_fix_space": False,
                     "can_switch_fastbootd": False,
-                    "resume_index": safe_idx,
-                    "total_steps": total_steps,
-                    "stopped_phase": phase_label,
                 }
             failure_info_out.clear()
             failure_info_out.update(diag)

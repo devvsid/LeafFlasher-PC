@@ -436,13 +436,24 @@ def inspect_rom_archive(archive_path: str) -> List[ZipPartitionEntry]:
     return entries
 
 
+_TLS = threading.local()
+
+
+def _get_zstd_decompressor():
+    if zstd is None:
+        raise RuntimeError("zstandard is required for zstd payload operations")
+    dctx = getattr(_TLS, "zstd_dctx", None)
+    if dctx is None:
+        dctx = zstd.ZstdDecompressor()
+        _TLS.zstd_dctx = dctx
+    return dctx
+
+
 def _decompress_bytes(comp_data: bytes, op_type: int) -> bytes:
     if len(comp_data) >= 6 and comp_data[:6] == b"\xfd7zXZ\x00":
         return lzma.decompress(comp_data)
     if len(comp_data) >= 4 and comp_data[:4] == b"\x28\xb5\x2f\xfd":
-        dctx = zstd.ZstdDecompressor()
-        with dctx.stream_reader(io.BytesIO(comp_data)) as r:
-            return r.read()
+        return _get_zstd_decompressor().decompress(comp_data)
     if len(comp_data) >= 3 and comp_data[:3] == b"BZh":
         return bz2.decompress(comp_data)
     if op_type == 1:
@@ -450,9 +461,7 @@ def _decompress_bytes(comp_data: bytes, op_type: int) -> bytes:
     if op_type == 8:
         return lzma.decompress(comp_data)
     if op_type == 11:
-        dctx = zstd.ZstdDecompressor()
-        with dctx.stream_reader(io.BytesIO(comp_data)) as r:
-            return r.read()
+        return _get_zstd_decompressor().decompress(comp_data)
     return comp_data
 
 
@@ -540,7 +549,7 @@ def _extract_payload_from_seekable(
             h = hashlib.sha256()
             with open(out_path, "rb") as vf:
                 while True:
-                    blk = vf.read(1024 * 1024)
+                    blk = vf.read(4 * 1024 * 1024)
                     if not blk:
                         break
                     h.update(blk)
@@ -556,7 +565,7 @@ def _extract_payload_from_seekable(
             _emit(f"{part.name}.img")
         return out_path
 
-    workers = max(2, min(6, (os.cpu_count() or 4)))
+    workers = max(4, min(10, (os.cpu_count() or 4)))
     out_files = []
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futs = [pool.submit(worker, p) for p in parts]
@@ -685,7 +694,7 @@ def extract_selected_partitions(
                             while True:
                                 if cancel_flag and cancel_flag():
                                     raise InterruptedError("Cancelled")
-                                buf = src.read(1024 * 1024)
+                                buf = src.read(4 * 1024 * 1024)
                                 if not buf:
                                     break
                                 dst.write(buf)
@@ -720,7 +729,7 @@ def extract_selected_partitions(
                     while True:
                         if cancel_flag and cancel_flag():
                             raise InterruptedError("Cancelled")
-                        buf = src.read(1024 * 1024)
+                        buf = src.read(4 * 1024 * 1024)
                         if not buf:
                             break
                         dst.write(buf)
@@ -900,7 +909,7 @@ def _extract_tar_file(
                     continue
                 with src, open(dest, "wb") as dst:
                     while True:
-                        buf = src.read(1024 * 1024)
+                        buf = src.read(4 * 1024 * 1024)
                         if not buf:
                             break
                         dst.write(buf)
@@ -967,7 +976,7 @@ def _unpack_single_container(
                         os.makedirs(os.path.dirname(dest), exist_ok=True)
                         with zf.open(m, "r") as src, open(dest, "wb") as dst:
                             while True:
-                                buf = src.read(1024 * 1024)
+                                buf = src.read(4 * 1024 * 1024)
                                 if not buf:
                                     break
                                 dst.write(buf)
@@ -987,7 +996,7 @@ def _unpack_single_container(
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
                 with zf.open(m, "r") as src, open(dest, "wb") as dst:
                     while True:
-                        buf = src.read(1024 * 1024)
+                        buf = src.read(4 * 1024 * 1024)
                         if not buf:
                             break
                         dst.write(buf)

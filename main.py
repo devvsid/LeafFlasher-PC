@@ -822,16 +822,16 @@ def animate_dialog_entrance(dlg: QDialog, anchor: Optional[QWidget] = None, pare
     dlg.move(start_pos)
 
     op_anim = QPropertyAnimation(dlg, b"windowOpacity", dlg)
-    op_anim.setDuration(210)
+    op_anim.setDuration(220)
     op_anim.setStartValue(0.0)
     op_anim.setEndValue(1.0)
     op_anim.setEasingCurve(QEasingCurve.OutCubic)
 
     pos_anim = QPropertyAnimation(dlg, b"pos", dlg)
-    pos_anim.setDuration(230)
+    pos_anim.setDuration(250)
     pos_anim.setStartValue(start_pos)
     pos_anim.setEndValue(end_pos)
-    pos_anim.setEasingCurve(QEasingCurve.OutCubic)
+    pos_anim.setEasingCurve(QEasingCurve.OutBack)
 
     QTimer.singleShot(0, lambda: (op_anim.start(), pos_anim.start()))
 
@@ -1974,7 +1974,6 @@ class LeafFlasherMainWindow(QMainWindow):
         self.is_paused = False
         self.is_cancelled = False
         self.flash_start_ts = 0.0
-        self.resume_checkpoint = None
         self.last_failure_diag = {}
         self._wb_auto_timer = QTimer(self)
         self._wb_auto_timer.setSingleShot(True)
@@ -2268,6 +2267,7 @@ class LeafFlasherMainWindow(QMainWindow):
         outer_lay.addLayout(right_col, 7)
 
     def _switch_tab(self, idx: int):
+        prev = self.stack.currentIndex()
         self.stack.setCurrentIndex(idx)
         for i, b in enumerate(self.nav_btns):
             is_active = (i == idx)
@@ -2281,12 +2281,12 @@ class LeafFlasherMainWindow(QMainWindow):
             b.setIcon(svg_icon(icon_name, ic_col, 22))
             b.update()
         w = self.stack.currentWidget()
-        if w is not None:
+        if w is not None and prev != idx:
             eff = QGraphicsOpacityEffect(w)
             w.setGraphicsEffect(eff)
             anim = QPropertyAnimation(eff, b"opacity", w)
-            anim.setDuration(115)
-            anim.setStartValue(0.82)
+            anim.setDuration(190)
+            anim.setStartValue(0.68)
             anim.setEndValue(1.0)
             anim.setEasingCurve(QEasingCurve.OutCubic)
             anim.finished.connect(lambda: w.setGraphicsEffect(None))
@@ -2724,23 +2724,19 @@ class LeafFlasherMainWindow(QMainWindow):
         ffl.addWidget(self.lbl_fix_body)
         fix_btns = QHBoxLayout()
         fix_btns.setSpacing(8)
-        self.btn_fix_auto_space = GlowButton("Fix Error: Auto-Free Space & Continue", glow_color="#1ED484")
+        self.btn_fix_auto_space = GlowButton("Fix Error: Auto-Free Logical Space", glow_color="#1ED484")
         self.btn_fix_auto_space.setObjectName("PillPrimary")
         self.btn_fix_auto_space.setVisible(False)
-        self.btn_fix_auto_space.clicked.connect(self._auto_free_space_and_continue)
-        self.btn_fix_switch_fd = GlowButton("Fix Error: Switch to FastbootD & Continue", glow_color="#1ED484")
+        self.btn_fix_auto_space.clicked.connect(self._auto_free_space)
+        self.btn_fix_switch_fd = GlowButton("Fix Error: Switch to FastbootD", glow_color="#1ED484")
         self.btn_fix_switch_fd.setObjectName("PillPrimary")
         self.btn_fix_switch_fd.setVisible(False)
-        self.btn_fix_switch_fd.clicked.connect(self._switch_fastbootd_and_continue)
-        self.btn_continue_flash = GlowButton("Continue Flashing", glow_color="#1ED484")
-        self.btn_continue_flash.setObjectName("PillPrimary")
-        self.btn_continue_flash.clicked.connect(self._continue_rom_flash)
-        self.btn_reset_flash = GlowButton("Start Fresh")
-        self.btn_reset_flash.clicked.connect(self._reset_flash_checkpoint)
-        fix_btns.addWidget(self.btn_fix_auto_space)
-        fix_btns.addWidget(self.btn_fix_switch_fd)
-        fix_btns.addWidget(self.btn_continue_flash, 1)
-        fix_btns.addWidget(self.btn_reset_flash)
+        self.btn_fix_switch_fd.clicked.connect(self._switch_fastbootd)
+        self.btn_dismiss_fix = GlowButton("Dismiss")
+        self.btn_dismiss_fix.clicked.connect(lambda: self.flash_fix_card.setVisible(False))
+        fix_btns.addWidget(self.btn_fix_auto_space, 1)
+        fix_btns.addWidget(self.btn_fix_switch_fd, 1)
+        fix_btns.addWidget(self.btn_dismiss_fix)
         ffl.addLayout(fix_btns)
         wl.addWidget(self.flash_fix_card)
 
@@ -3541,7 +3537,6 @@ class LeafFlasherMainWindow(QMainWindow):
         self.rom_items = items
         self.rom_source_path = folder
         self.plan_opts.excluded_stems.clear()
-        self.resume_checkpoint = None
         self.last_failure_diag = {}
         self.flash_fix_card.setVisible(False)
         count = len(items)
@@ -4120,13 +4115,11 @@ class LeafFlasherMainWindow(QMainWindow):
         t, b, tip = info_map[self.wizard_step]
         show_info_popup(self, t, b, tip, anchor=anchor)
 
-    def _start_rom_flash(self, start_index: int = 0):
+    def _start_rom_flash(self):
         if not self.rom_items:
             show_info_popup(self, "No ROM Loaded", "Pick a ROM archive or extracted folder first.")
             return
         self._dismiss_workspace_banner()
-        if start_index == 0:
-            self.resume_checkpoint = None
         self.last_failure_diag = {}
         self.flash_fix_card.setVisible(False)
         self.busy_usb = True
@@ -4137,11 +4130,10 @@ class LeafFlasherMainWindow(QMainWindow):
         self.flash_prog_box.setVisible(True)
         self._set_pbar_failed(self.pbar_flash, False)
         self._set_pbar_failed(self.pbar_flash_file, False)
-        if start_index == 0:
-            self.pbar_flash.setValue(0)
-            self.pbar_flash_file.setValue(0)
-            self.lbl_flash_file_pct.setText("0%")
-            self.lbl_flash_pct.setText("0%")
+        self.pbar_flash.setValue(0)
+        self.pbar_flash_file.setValue(0)
+        self.lbl_flash_file_pct.setText("0%")
+        self.lbl_flash_pct.setText("0%")
         self.btn_start_flash.setVisible(False)
         self.btn_pause_flash.setVisible(True)
         self.btn_cancel_flash.setVisible(True)
@@ -4162,7 +4154,7 @@ class LeafFlasherMainWindow(QMainWindow):
                 inst = (d / (1024 * 1024)) / elapsed if d > 0 else 0.0
                 if inst > 0.01:
                     tstate["ema"] = inst if tstate["ema"] <= 0 else (0.35 * inst + 0.65 * tstate["ema"])
-                if d == 0 or d >= tot or (now - tstate["last_ui"]) >= 0.08:
+                if d == 0 or d >= tot or (now - tstate["last_ui"]) >= 0.06:
                     tstate["last_ui"] = now
                     self.signals.flash_progress.emit(i, t, lbl, d, tot, tstate["ema"])
 
@@ -4176,45 +4168,17 @@ class LeafFlasherMainWindow(QMainWindow):
                     cancel_flag=lambda: self.is_cancelled,
                     proc_holder=self._active_proc,
                     status_cb=lambda m, inf: self.signals.status_changed.emit(m, inf),
-                    start_index=start_index,
                     failure_info_out=diag_out,
                 )
-                self.resume_checkpoint = None
                 self.last_failure_diag = {}
                 self.signals.task_finished.emit("rom_flash", True, "ROM Flashing completed!")
             except Exception as e:
                 self.last_failure_diag = diag_out
-                if diag_out:
-                    self.resume_checkpoint = {
-                        "resume_index": int(diag_out.get("resume_index", 0)),
-                        "total_steps": int(diag_out.get("total_steps", 1)),
-                        "stopped_phase": str(diag_out.get("stopped_phase", "Bootloader")),
-                    }
                 self.signals.task_finished.emit("rom_flash", False, str(e))
 
         threading.Thread(target=run, daemon=True).start()
 
-    def _continue_rom_flash(self):
-        if not self.resume_checkpoint:
-            self._start_rom_flash(start_index=0)
-            return
-        idx = int(self.resume_checkpoint.get("resume_index", 0))
-        tot = int(self.resume_checkpoint.get("total_steps", 1))
-        ph = self.resume_checkpoint.get("stopped_phase", "Bootloader")
-        self.signals.log.emit(f"▶ Continuing ROM flash from Step {idx + 1}/{tot} ({ph} fail-safe)…")
-        self._start_rom_flash(start_index=idx)
-
-    def _reset_flash_checkpoint(self):
-        self.resume_checkpoint = None
-        self.last_failure_diag = {}
-        self.flash_fix_card.setVisible(False)
-        self.flash_prog_box.setVisible(False)
-        self.pbar_flash.setValue(0)
-        self.pbar_flash_file.setValue(0)
-        self._refresh_wizard_ui()
-        self.signals.log.emit("• Checkpoint cleared. Ready for a fresh ROM flash.")
-
-    def _auto_free_space_and_continue(self):
+    def _auto_free_space(self):
         if not self.rom_items or self.busy_usb:
             return
         self.flash_fix_card.setVisible(False)
@@ -4230,16 +4194,16 @@ class LeafFlasherMainWindow(QMainWindow):
                     proc_holder=self._active_proc,
                     cancel_flag=lambda: self.is_cancelled,
                 )
-                if ok:
-                    QTimer.singleShot(0, self._continue_rom_flash)
-                else:
-                    self.signals.task_finished.emit("auto_free", False, msg)
+                self.signals.task_finished.emit(
+                    "auto_free", ok,
+                    "Dynamic logical space freed — click Start Flashing to retry cleanly" if ok else msg,
+                )
             except Exception as e:
                 self.signals.task_finished.emit("auto_free", False, str(e))
 
         threading.Thread(target=run, daemon=True).start()
 
-    def _switch_fastbootd_and_continue(self):
+    def _switch_fastbootd(self):
         if self.busy_usb:
             return
         self.flash_fix_card.setVisible(False)
@@ -4248,13 +4212,12 @@ class LeafFlasherMainWindow(QMainWindow):
 
         def run():
             try:
-                self.signals.log.emit("↻ Rebooting to FastbootD before resuming…")
+                self.signals.log.emit("↻ Rebooting to FastbootD…")
                 ok, msg = fastboot_command(["reboot", "fastboot"], timeout=15.0, log_cb=lambda m: self.signals.log.emit(m))
-                if ok:
-                    time.sleep(2.5)
-                    QTimer.singleShot(0, self._continue_rom_flash)
-                else:
-                    self.signals.task_finished.emit("switch_fd", False, msg or "Failed rebooting to FastbootD")
+                self.signals.task_finished.emit(
+                    "switch_fd", ok,
+                    "Switched to FastbootD — click Start Flashing to retry cleanly" if ok else (msg or "Failed rebooting to FastbootD"),
+                )
             except Exception as e:
                 self.signals.task_finished.emit("switch_fd", False, str(e))
 
@@ -5002,16 +4965,12 @@ class LeafFlasherMainWindow(QMainWindow):
             self.rom_unpacked_dir = ""
             self.lbl_rom_path.setVisible(True)
             self.lbl_rom_path.setText(tr("ui_pick_a_rom_zip_or_an_extracted_folder", "Pick a ROM .zip, payload.bin, or an extracted folder"))
-        if name == "rom_flash" and not ok and self.resume_checkpoint is not None:
-            diag = self.last_failure_diag or {}
-            cp = self.resume_checkpoint
-            self.lbl_fix_title.setText(diag.get("title") or "Flashing Interrupted")
+        if name == "rom_flash" and not ok and self.last_failure_diag:
+            diag = self.last_failure_diag
+            self.lbl_fix_title.setText(diag.get("title") or "Flashing Failed")
             self.lbl_fix_body.setText(diag.get("explanation") or msg)
             self.btn_fix_auto_space.setVisible(bool(diag.get("can_auto_fix_space")))
             self.btn_fix_switch_fd.setVisible(bool(diag.get("can_switch_fastbootd")))
-            self.btn_continue_flash.setText(
-                f"Continue Flashing (Step {cp['resume_index'] + 1}/{cp['total_steps']})"
-            )
             self.flash_fix_card.setVisible(True)
         elif name == "rom_flash" and ok:
             self.flash_fix_card.setVisible(False)
