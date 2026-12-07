@@ -822,16 +822,16 @@ def animate_dialog_entrance(dlg: QDialog, anchor: Optional[QWidget] = None, pare
     dlg.move(start_pos)
 
     op_anim = QPropertyAnimation(dlg, b"windowOpacity", dlg)
-    op_anim.setDuration(220)
+    op_anim.setDuration(210)
     op_anim.setStartValue(0.0)
     op_anim.setEndValue(1.0)
     op_anim.setEasingCurve(QEasingCurve.OutCubic)
 
     pos_anim = QPropertyAnimation(dlg, b"pos", dlg)
-    pos_anim.setDuration(250)
+    pos_anim.setDuration(230)
     pos_anim.setStartValue(start_pos)
     pos_anim.setEndValue(end_pos)
-    pos_anim.setEasingCurve(QEasingCurve.OutBack)
+    pos_anim.setEasingCurve(QEasingCurve.OutCubic)
 
     QTimer.singleShot(0, lambda: (op_anim.start(), pos_anim.start()))
 
@@ -2285,8 +2285,8 @@ class LeafFlasherMainWindow(QMainWindow):
             eff = QGraphicsOpacityEffect(w)
             w.setGraphicsEffect(eff)
             anim = QPropertyAnimation(eff, b"opacity", w)
-            anim.setDuration(190)
-            anim.setStartValue(0.68)
+            anim.setDuration(115)
+            anim.setStartValue(0.82)
             anim.setEndValue(1.0)
             anim.setEasingCurve(QEasingCurve.OutCubic)
             anim.finished.connect(lambda: w.setGraphicsEffect(None))
@@ -3607,7 +3607,7 @@ class LeafFlasherMainWindow(QMainWindow):
         lay.setSpacing(10)
         lay.setContentsMargins(20, 18, 20, 18)
 
-        enable_click_outside_dismiss(self, card)
+        enable_click_outside_dismiss(dlg, card)
 
         # Header
         top = QHBoxLayout()
@@ -4423,7 +4423,7 @@ class LeafFlasherMainWindow(QMainWindow):
         btn.clicked.connect(choose)
         lay.addWidget(btn)
 
-        enable_click_outside_dismiss(self, card)
+        enable_click_outside_dismiss(dlg, card)
         animate_dialog_entrance(dlg, anchor=anchor or self.btn_chg_part, parent=self, keep_size=True)
         return result_val[0] if dlg.exec() == QDialog.Accepted else None
 
