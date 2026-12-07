@@ -52,16 +52,16 @@ Leaf Flasher includes a built-in **USB Driver Self-Checkup**:
 ---
 
 ### 4. Flash a Full ROM (`Flasher` Tab)
-1. Click **ROM .zip / payload.bin** (or **ROM Folder** if already extracted).
-2. Leaf Flasher unpacks `payload.bin` across multiple CPU threads and verifies every image automatically.
-3. Step through the 4 wizard stages:
-   - **Boot (`1`):** Pick **Slot A** *(recommended)*, **Slot B**, or **A + B**, plus post-flash action (**Restart Phone**, **Bootloader**, or **Stay Here**).
+1. Click **ROM Archive / payload.bin** (supports `.zip`, `.7z`, `.tar`, `.tar.gz`/`.tgz`, `.tar.xz`/`.txz`, `.tar.bz2`, `.tar.zst`, `.gz`/`.xz`/`.bz2`/`.zst` including nested archives) or **ROM Folder**.
+2. Leaf Flasher unpacks archives and `payload.bin` across multiple CPU threads and verifies every image automatically. Click **Files** anytime to toggle **✓ Flash / ✕ Skip** on any extracted partition.
+3. Step through the 4 wizard stages (freely resize or maximize the window anytime):
+   - **Boot (`1`):** Pick **Slot A** *(recommended)*, **Slot B**, or **A + B**, plus post-flash action (**Restart Phone**, **Bootloader**, or **Reboot Recovery**).
    - **Wipe (`2`):** Choose **Yes • Clean Flash** when switching ROMs (formats `userdata` + `metadata`) or **No • Dirty Flash** for same-ROM updates.
-   - **Files (`3`):** *(Optional)* Attach custom `super_empty.img` or KernelSU / Magisk patched `boot.img` / `init_boot.img`.
+   - **Files (`3`):** *(Optional)* Attach custom `super_empty.img` or KernelSU / Magisk patched `boot.img` / `init_boot.img` (unrecognized `.img` names prompt you to choose the target partition). Optionally mark unused logical partitions to delete inside FastbootD for Port ROMs.
    - **Verity (`4`):** Pick **Keep Default** for standard ROMs, or **Yes** for custom GSIs / port ROMs needing disabled dm-verity.
 4. Confirm everything on **Summary (`5`)** and click **Start Flashing**.
-5. Leaf Flasher flashes firmware in **Bootloader**, automatically reboots into **FastbootD** for dynamic logical partitions (`system`, `vendor`, `product`, `odm`, `*_dlkm`), and shows a green **Success** banner when done.
-6. You can **Pause** or **Cancel** safely if needed — never unplug the cable while partitions are writing.
+5. Clear non-panic hints above progress explain Bootloader firmware vs **FastbootD** dynamic partitions (`system`, `vendor`, `product`, `odm`, `*_dlkm`). Keep USB plugged in until complete.
+6. If paused/failed, click **Continue Flashing** to resume safely inside the stopped phase (without re-flashing Bootloader), or use **Fix This Error** (**Auto-Free Space & Continue** / **Switch to FastbootD & Continue**). Upper **Success / Failed** banners auto-fade after 5 seconds, and clicking anywhere outside a popup dismisses it.
 7. After flashing finishes cleanly, you can optionally delete the unpacked temporary folder to free disk space.
 
 ---

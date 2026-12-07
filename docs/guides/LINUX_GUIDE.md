@@ -82,15 +82,15 @@ Unplug and replug your phone after reloading `udev`.
 ---
 
 ### 4. Flash a Full ROM (`Flasher` Tab)
-1. Click **ROM .zip / payload.bin** or **ROM Folder**.
-2. Wait for automatic multi-core `payload.bin` unpacking and SHA/header verification.
-3. Step through the 4 wizard cards:
-   - **Boot (`1`):** Select **Slot A** *(recommended)*, **Slot B**, or **A + B**, plus reboot target (**Restart Phone**, **Bootloader**, or **Stay Here**).
+1. Click **ROM Archive / payload.bin** (supports `.zip`, `.7z`, `.tar`, `.tar.gz`/`.tgz`, `.tar.xz`/`.txz`, `.tar.bz2`, `.tar.zst`, `.gz`/`.xz`/`.bz2`/`.zst` including nested archives) or **ROM Folder**.
+2. Wait for automatic multi-core `payload.bin` / archive unpacking and SHA verification. Click **Files** anytime to toggle **✓ Flash / ✕ Skip** per partition.
+3. Step through the 4 wizard cards (window resizes & maximizes freely across Linux desktop environments):
+   - **Boot (`1`):** Select **Slot A** *(recommended)*, **Slot B**, or **A + B**, plus reboot target (**Restart Phone**, **Bootloader**, or **Reboot Recovery**).
    - **Wipe (`2`):** Choose **Yes • Clean Flash** when changing ROMs, or **No • Dirty Flash** for same-ROM updates.
-   - **Files (`3`):** *(Optional)* Attach `super_empty.img` or a patched Magisk / KernelSU `boot.img` / `init_boot.img`.
+   - **Files (`3`):** *(Optional)* Attach `super_empty.img` or a patched Magisk / KernelSU `boot.img` / `init_boot.img` (unrecognized filenames prompt you to pick the partition), or choose unused Port ROM logical partitions to remove in FastbootD.
    - **Verity (`4`):** Keep **Default** unless a GSI or port ROM requires disabling `dm-verity`.
 4. Review choices on **Summary (`5`)** and click **Start Flashing**.
-5. Leaf Flasher handles Bootloader firmware, automatically switches into **FastbootD** for dynamic logical partitions (`system`, `vendor`, `product`, `odm`, `*_dlkm`), and optionally offers to remove temporary extracted files once finished.
+5. Non-panic hints explain Bootloader vs **FastbootD** screen switches; if interrupted, use **Continue Flashing** (same-phase fail-safe) or 1-click **Fix This Error** helpers. Upper banners automatically fade after 5 seconds and popups dismiss when clicking anywhere outside.
 
 ---
 

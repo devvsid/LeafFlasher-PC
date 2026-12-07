@@ -52,16 +52,17 @@ Flash Android ROMs, `payload.bin` OTAs, `.img` partitions, and Recovery `.zip` p
 
 ### 4. Option A — Flash a Full ROM (`Flasher` Tab)
 - Open the **Flasher** tab and tap **Choose ROM**.
-- Pick your ROM `.zip` (fastboot bundle or OTA `payload.bin`), standalone `payload.bin`, or extracted ROM folder.
-- Wait for automatic extraction and image indexing (**Files** button turns emerald green).
+- Pick your ROM package (`.zip`, `.7z`, `.tar`, `.tar.gz`/`.tgz`, `.tar.xz`/`.txz`, `.tar.bz2`, `.tar.zst`, `.gz`/`.xz`/`.bz2`/`.zst` — including nested archives inside archives!), standalone `payload.bin`, or extracted ROM folder.
+- Wait for automatic extraction and image indexing (**Files** button turns emerald green; tap **Files** anytime to toggle **Flash ✓ / Skipped** on individual images).
 - Complete the **4-Step Wizard**:
-  1. **Boot & Restart:** Choose **Slot A** *(recommended)*, **Slot B**, or **A + B**, and whether to **Restart Phone**, go to **Bootloader**, or **Stay Here** when finished.
+  1. **Boot & Restart:** Choose **Slot A** *(recommended)*, **Slot B**, or **A + B**, and whether to **Restart Phone**, go to **Bootloader**, or **Reboot Recovery** when finished.
   2. **Erase Data:** Pick **Yes • Clean Flash** when switching ROMs (wipes `userdata` + `metadata`), or **No • Dirty Flash** when updating the same ROM.
-  3. **Extra Files:** *(Optional)* Attach `super_empty.img` or a rooted **Magisk / KernelSU** `boot.img` / `init_boot.img` to flash automatically alongside the ROM.
+  3. **Extra Files & Port Cleanup:** *(Optional)* Attach `super_empty.img` or a rooted **Magisk / KernelSU** `boot.img` / `init_boot.img` (unrecognized `.img` filenames automatically ask you which partition to flash them to). Optionally select unused logical partitions (`product`, `system_ext`, `odm`, `mi_ext`, etc.) to delete in FastbootD for Port ROM space.
   4. **dm-verity:** Keep **Keep Default** for normal ROMs, or select **Yes** to pass `--disable-verity --disable-verification` for GSIs and port ROMs.
 - Review your choices on **Step 5 (Summary)** and tap **Start Flashing**.
-- Leaf Flasher automatically flashes Bootloader firmware first, switches to **FastbootD** for dynamic `super` partitions (`system`, `vendor`, `product`, `*_dlkm`), and displays a top **Success / Failed** banner once complete.
-- Do **not** unplug the USB OTG cable until flashing completes and the success banner appears.
+- Live hints above the progress bar remind you not to unplug USB and explain Bootloader → **FastbootD** screen switches so you never panic during dynamic partition flashing.
+- If stopped or an error occurs (such as out of `super` space), use the **Fix This Error** suggestion (**Auto-Free Logical Space & Continue** or **Switch to FastbootD & Continue**) or tap **Continue Flashing** to resume safely within the current phase (no unnecessary Bootloader re-flashes).
+- A high-visibility upper **Success / Failed** banner appears across tabs and automatically fades out after 5 seconds. Tap anywhere outside popups to dismiss them.
 
 ---
 
