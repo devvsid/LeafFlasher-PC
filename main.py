@@ -780,6 +780,9 @@ class _OutsideClickDismissFilter(QObject):
 
     def eventFilter(self, obj, event):
         if event.type() == QEvent.MouseButtonPress and self._dlg.isVisible():
+            active_modal = QApplication.activeModalWidget()
+            if active_modal is not None and active_modal is not self._dlg:
+                return False
             try:
                 gpos = event.globalPosition().toPoint()
             except Exception:
@@ -1588,12 +1591,21 @@ class ZipExtractorDialog(QDialog):
         super().__init__(parent)
         self.archive_path = archive_path
         self.signals = signals
+        self._cancelled = False
         self.entries: List[ZipPartitionEntry] = []
         self.selected_files: List[str] = []
+        self.checked_ids = set()
         self.active_cat = "All"
+        base_arch = os.path.basename(archive_path)
+        for multi_ext in (".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst"):
+            if base_arch.lower().endswith(multi_ext):
+                base_arch = base_arch[:-len(multi_ext)]
+                break
+        else:
+            base_arch = os.path.splitext(base_arch)[0]
         self.out_dir = os.path.join(
             os.path.expanduser("~"), "Downloads", "LeafFlasher",
-            os.path.splitext(os.path.basename(archive_path))[0][:48]
+            base_arch[:48]
         )
 
         self.setWindowTitle("Leaf Flasher — by sid_imp")
@@ -1616,7 +1628,7 @@ class ZipExtractorDialog(QDialog):
         root.setSpacing(10)
         root.setContentsMargins(20, 18, 20, 18)
 
-        enable_click_outside_dismiss(dlg, card)
+        enable_click_outside_dismiss(self, card)
 
         # Header
         top_hdr = QHBoxLayout()
@@ -1696,9 +1708,9 @@ class ZipExtractorDialog(QDialog):
         self.list_widget = QListWidget()
         self.list_widget.setFocusPolicy(Qt.NoFocus)
         self.list_widget.setSelectionMode(QAbstractItemView.NoSelection)
-        self.list_widget.itemClicked.connect(
-            lambda item: item.setCheckState(Qt.Unchecked if item.checkState() == Qt.Checked else Qt.Checked)
-        )
+        self.list_widget.itemChanged.connect(self._on_item_changed)
+        self.list_widget.itemClicked.connect(self._on_item_clicked)
+        self._last_toggled_by_checkbox = False
         root.addWidget(self.list_widget, 1)
 
         # Main progress + active sub-bars
@@ -1736,7 +1748,7 @@ class ZipExtractorDialog(QDialog):
         btm = QHBoxLayout()
         btm.setSpacing(12)
         btn_close = GlowButton("Cancel", glow_color="#8CA398")
-        btn_close.clicked.connect(self.reject)
+        btn_close.clicked.connect(self._cancel_and_close)
         self.btn_extract = GlowButton("Extract Selected")
         self.btn_extract.setObjectName("PillPrimary")
         self.btn_extract.setEnabled(False)
@@ -1749,9 +1761,26 @@ class ZipExtractorDialog(QDialog):
         signals.zip_inspected.connect(self._on_inspected)
         signals.selective_done.connect(self._on_extract_done)
         signals.extract_progress.connect(self._on_progress)
+        self.finished.connect(self._cleanup_signals)
 
         animate_dialog_entrance(self, parent=parent, keep_size=True)
         threading.Thread(target=self._inspect_worker, daemon=True).start()
+
+    def _cancel_and_close(self):
+        self._cancelled = True
+        self.reject()
+
+    def _cleanup_signals(self, _res: int = 0):
+        self._cancelled = True
+        for sig, slot in (
+            (self.signals.zip_inspected, self._on_inspected),
+            (self.signals.selective_done, self._on_extract_done),
+            (self.signals.extract_progress, self._on_progress),
+        ):
+            try:
+                sig.disconnect(slot)
+            except Exception:
+                pass
 
     def _set_cat(self, cat: str):
         self.active_cat = cat
@@ -1780,8 +1809,34 @@ class ZipExtractorDialog(QDialog):
         self.btn_extract.setEnabled(len(items) > 0)
         self._refresh_list()
 
+    def _on_item_changed(self, item: QListWidgetItem):
+        e = item.data(Qt.UserRole)
+        if e is None:
+            return
+        self._last_toggled_by_checkbox = True
+        if item.checkState() == Qt.Checked:
+            self.checked_ids.add(e.id)
+        else:
+            self.checked_ids.discard(e.id)
+
+    def _on_item_clicked(self, item: QListWidgetItem):
+        if self._last_toggled_by_checkbox:
+            self._last_toggled_by_checkbox = False
+            return
+        e = item.data(Qt.UserRole)
+        new_state = Qt.Unchecked if item.checkState() == Qt.Checked else Qt.Checked
+        self.list_widget.blockSignals(True)
+        item.setCheckState(new_state)
+        self.list_widget.blockSignals(False)
+        if e is not None:
+            if new_state == Qt.Checked:
+                self.checked_ids.add(e.id)
+            else:
+                self.checked_ids.discard(e.id)
+
     def _refresh_list(self):
         q = self.search_box.text().strip().lower()
+        self.list_widget.blockSignals(True)
         self.list_widget.clear()
         for e in self.entries:
             if self.active_cat != "All" and e.category != self.active_cat:
@@ -1791,19 +1846,29 @@ class ZipExtractorDialog(QDialog):
             it = QListWidgetItem(f"{e.output_file_name}   •   {e.category}   •   {format_bytes(e.size_bytes)}")
             it.setData(Qt.UserRole, e)
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
-            it.setCheckState(Qt.Unchecked)
+            it.setCheckState(Qt.Checked if e.id in self.checked_ids else Qt.Unchecked)
             self.list_widget.addItem(it)
+        self.list_widget.blockSignals(False)
 
     def _select_root_preset(self):
+        self.list_widget.blockSignals(True)
         for i in range(self.list_widget.count()):
             it = self.list_widget.item(i)
             e: ZipPartitionEntry = it.data(Qt.UserRole)
             if e.name.lower() in ("boot", "init_boot", "boot_a", "init_boot_a"):
                 it.setCheckState(Qt.Checked)
+                self.checked_ids.add(e.id)
+        self.list_widget.blockSignals(False)
 
     def _select_all(self):
+        self.list_widget.blockSignals(True)
         for i in range(self.list_widget.count()):
-            self.list_widget.item(i).setCheckState(Qt.Checked)
+            it = self.list_widget.item(i)
+            e: ZipPartitionEntry = it.data(Qt.UserRole)
+            it.setCheckState(Qt.Checked)
+            if e is not None:
+                self.checked_ids.add(e.id)
+        self.list_widget.blockSignals(False)
 
     def _pick_folder(self):
         d = QFileDialog.getExistingDirectory(self, "Choose Output Folder", self.out_dir)
@@ -1840,11 +1905,7 @@ class ZipExtractorDialog(QDialog):
                 rw.setVisible(False)
 
     def _start_extract(self):
-        chosen = []
-        for i in range(self.list_widget.count()):
-            it = self.list_widget.item(i)
-            if it.checkState() == Qt.Checked:
-                chosen.append(it.data(Qt.UserRole))
+        chosen = [e for e in self.entries if e.id in self.checked_ids]
         if not chosen:
             show_info_popup(self, "Select Partitions", "Check at least one .img partition to extract.")
             return
@@ -1859,6 +1920,7 @@ class ZipExtractorDialog(QDialog):
                 files = extract_selected_partitions(
                     self.archive_path, chosen, self.out_dir,
                     progress_cb=lambda d, t, s, l: self.signals.extract_progress.emit(d, t, s, l),
+                    cancel_flag=lambda: self._cancelled,
                 )
                 self.signals.selective_done.emit(files, "")
             except Exception as ex:
@@ -3550,7 +3612,7 @@ class LeafFlasherMainWindow(QMainWindow):
         lay.setSpacing(10)
         lay.setContentsMargins(20, 18, 20, 18)
 
-        enable_click_outside_dismiss(dlg, card)
+        enable_click_outside_dismiss(self, card)
 
         # Header
         top = QHBoxLayout()
@@ -4398,7 +4460,7 @@ class LeafFlasherMainWindow(QMainWindow):
         btn.clicked.connect(choose)
         lay.addWidget(btn)
 
-        enable_click_outside_dismiss(dlg, card)
+        enable_click_outside_dismiss(self, card)
         animate_dialog_entrance(dlg, anchor=anchor or self.btn_chg_part, parent=self, keep_size=True)
         return result_val[0] if dlg.exec() == QDialog.Accepted else None
 
@@ -4481,7 +4543,7 @@ class LeafFlasherMainWindow(QMainWindow):
                 item = self.extracted_box.takeAt(0)
                 if item.widget():
                     item.widget().deleteLater()
-            lbl = QLabel("Tap an extracted file below to load it above for flashing:")
+            lbl = QLabel("Click an extracted file below to load it above for flashing:")
             lbl.setStyleSheet("color: #8BD8B5; font-size: 12px; font-weight: 700;")
             self.extracted_box.addWidget(lbl)
             for fpath in dlg.selected_files:
@@ -4489,7 +4551,9 @@ class LeafFlasherMainWindow(QMainWindow):
                 b.setObjectName("ChoiceBtn")
                 b.clicked.connect(lambda _, fp=fpath: self._load_single_img_path(fp))
                 self.extracted_box.addWidget(b)
-            self.signals.log.emit(f"✓ Extracted {len(dlg.selected_files)} image(s) to {dlg.out_dir}")
+            msg_done = f"Extracted {len(dlg.selected_files)} image(s) to {dlg.out_dir}"
+            self.signals.log.emit(f"✓ {msg_done}")
+            self._show_workspace_banner(True, msg_done)
 
     def _pick_sideload_zip(self):
         p, _ = QFileDialog.getOpenFileName(self, "Select Recovery ZIP", "", "ZIP Packages (*.zip);;All Files (*.*)")

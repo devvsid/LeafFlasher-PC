@@ -4,6 +4,7 @@ import hashlib
 import io
 import lzma
 import os
+import shutil
 import struct
 import tarfile
 import threading
@@ -280,11 +281,23 @@ def _sort_priority(stem: str) -> int:
     return {"Core": 8, "VBMeta": 9, "Firmware": 10, "Extra": 11, "Super Wipe": 12}.get(cat, 13)
 
 
+def _open_tar_reader(archive_path: str, kind: str):
+    if kind == "tar.zst":
+        if zstd is None:
+            raise RuntimeError("zstandard is required for .tar.zst archives")
+        raw = open(archive_path, "rb")
+        zr = zstd.ZstdDecompressor().stream_reader(raw)
+        tf = tarfile.open(fileobj=zr, mode="r|*")
+        return tf, (zr, raw)
+    mode_map = {"tar": "r:", "tar.gz": "r:gz", "tar.xz": "r:xz", "tar.bz2": "r:bz2"}
+    tf = tarfile.open(archive_path, mode_map.get(kind, "r:*"))
+    return tf, ()
+
+
 def inspect_rom_archive(archive_path: str) -> List[ZipPartitionEntry]:
     entries: List[ZipPartitionEntry] = []
-    with open(archive_path, "rb") as f:
-        magic = f.read(4)
-    if len(magic) == 4 and struct.unpack(">I", magic)[0] == PAYLOAD_MAGIC:
+    kind = _detect_archive_kind(archive_path)
+    if kind == "payload":
         with open(archive_path, "rb") as f:
             _, manifest_sz, _, _ = _read_payload_header(f)
             mbytes = f.read(manifest_sz)
@@ -298,7 +311,7 @@ def inspect_rom_archive(archive_path: str) -> List[ZipPartitionEntry]:
                 origin="PAYLOAD_BIN",
                 category=classify_category(p.name),
             ))
-    else:
+    elif kind == "zip":
         with zipfile.ZipFile(archive_path, "r") as zf:
             for info in zf.infolist():
                 if info.is_dir():
@@ -329,6 +342,95 @@ def inspect_rom_archive(archive_path: str) -> List[ZipPartitionEntry]:
                         category=classify_category(stem),
                         zip_entry_path=info.filename,
                     ))
+    elif kind == "7z":
+        if py7zr is None:
+            raise RuntimeError("py7zr is required to inspect .7z archives")
+        payload_member = None
+        with py7zr.SevenZipFile(archive_path, mode="r") as z7:
+            for info in z7.list():
+                if info.is_directory:
+                    continue
+                clean = info.filename.replace("\\", "/").split("/")[-1]
+                if clean.lower() == "payload.bin":
+                    payload_member = info.filename
+                elif clean.lower().endswith((".img", ".bin", ".raw")):
+                    stem = normalize_stem(clean)
+                    entries.append(ZipPartitionEntry(
+                        id=f"SEVENZ:{info.filename}",
+                        name=os.path.splitext(clean)[0],
+                        output_file_name=clean,
+                        size_bytes=max(0, int(info.uncompressed or 0)),
+                        origin="ARCHIVE_CONTAINER",
+                        category=classify_category(stem),
+                        zip_entry_path=info.filename,
+                    ))
+        if payload_member and not any(e.origin == "PAYLOAD_BIN" for e in entries):
+            import tempfile
+            tmp_dir = tempfile.mkdtemp(prefix="leaf_7z_inspect_")
+            try:
+                with py7zr.SevenZipFile(archive_path, mode="r") as z7:
+                    z7.extract(path=tmp_dir, targets=[payload_member])
+                pfile = os.path.join(tmp_dir, payload_member.replace("/", os.sep))
+                if os.path.isfile(pfile):
+                    entries.extend(inspect_rom_archive(pfile))
+            finally:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+    elif kind.startswith("tar"):
+        tf, extras = _open_tar_reader(archive_path, kind)
+        try:
+            for m in tf:
+                if not m.isfile():
+                    continue
+                clean = m.name.replace("\\", "/").split("/")[-1]
+                if clean.lower() == "payload.bin":
+                    pf = tf.extractfile(m)
+                    if pf is not None:
+                        with pf:
+                            _, manifest_sz, _, _ = _read_payload_header(pf)
+                            mbytes = pf.read(manifest_sz)
+                        _, parts = parse_manifest(mbytes, summary_only=True)
+                        for p in parts:
+                            entries.append(ZipPartitionEntry(
+                                id=f"PAYLOAD:{p.name}",
+                                name=p.name,
+                                output_file_name=f"{p.name}.img",
+                                size_bytes=max(0, p.size),
+                                origin="PAYLOAD_BIN",
+                                category=classify_category(p.name),
+                            ))
+                elif clean.lower().endswith((".img", ".bin", ".raw")):
+                    stem = normalize_stem(clean)
+                    entries.append(ZipPartitionEntry(
+                        id=f"TAR:{m.name}",
+                        name=os.path.splitext(clean)[0],
+                        output_file_name=clean,
+                        size_bytes=max(0, int(m.size or 0)),
+                        origin="ARCHIVE_CONTAINER",
+                        category=classify_category(stem),
+                        zip_entry_path=m.name,
+                    ))
+        finally:
+            tf.close()
+            for h in extras:
+                try:
+                    h.close()
+                except Exception:
+                    pass
+    elif kind in ("gz", "xz", "bz2", "zst"):
+        inner_name = _strip_single_comp_ext(os.path.basename(archive_path))
+        if inner_name.lower().endswith((".img", ".bin", ".raw")):
+            stem = normalize_stem(inner_name)
+            entries.append(ZipPartitionEntry(
+                id=f"STREAM:{inner_name}",
+                name=os.path.splitext(inner_name)[0],
+                output_file_name=inner_name,
+                size_bytes=max(0, os.path.getsize(archive_path)),
+                origin="ARCHIVE_CONTAINER",
+                category=classify_category(stem),
+                zip_entry_path=inner_name,
+            ))
+    else:
+        raise ValueError(f"Unsupported archive format: {os.path.basename(archive_path)}")
 
     entries.sort(key=lambda e: (_sort_priority(normalize_stem(e.name)), e.output_file_name.lower(), e.id))
     return entries
@@ -478,14 +580,14 @@ def extract_selected_partitions(
 
     payload_sels = [e for e in selected if e.origin == "PAYLOAD_BIN"]
     direct_sels = [e for e in selected if e.origin == "DIRECT_ZIP_ENTRY"]
+    archive_sels = [e for e in selected if e.origin == "ARCHIVE_CONTAINER"]
+    kind = _detect_archive_kind(archive_path)
 
     if payload_sels:
         targets = {e.name for e in payload_sels}
-        with open(archive_path, "rb") as f:
-            magic = f.read(4)
-        if len(magic) == 4 and struct.unpack(">I", magic)[0] == PAYLOAD_MAGIC:
+        if kind == "payload":
             out_files.extend(_extract_payload_from_seekable(archive_path, 0, output_dir, targets, progress_cb, cancel_flag))
-        else:
+        elif kind == "zip":
             # Find payload.bin in zip
             payload_member = None
             with zipfile.ZipFile(archive_path, "r") as zf:
@@ -498,7 +600,6 @@ def extract_selected_partitions(
                 if loc is not None:
                     out_files.extend(_extract_payload_from_seekable(archive_path, loc[0], output_dir, targets, progress_cb, cancel_flag))
                 else:
-                    # Extract compressed payload.bin to temp file then dump
                     tmp_payload = os.path.join(output_dir, ".tmp_payload.bin")
                     try:
                         with zipfile.ZipFile(archive_path, "r") as zf, zf.open(payload_member, "r") as src, open(tmp_payload, "wb") as dst:
@@ -513,6 +614,98 @@ def extract_selected_partitions(
                     finally:
                         if os.path.exists(tmp_payload):
                             os.remove(tmp_payload)
+        else:
+            import tempfile
+            tmp_payload_dir = tempfile.mkdtemp(prefix="leaf_payload_ext_")
+            try:
+                tmp_payload = os.path.join(tmp_payload_dir, "payload.bin")
+                if kind == "7z":
+                    with py7zr.SevenZipFile(archive_path, mode="r") as z7:
+                        pm = next((i.filename for i in z7.list() if not i.is_directory and i.filename.replace("\\", "/").split("/")[-1].lower() == "payload.bin"), None)
+                        if pm:
+                            z7.extract(path=tmp_payload_dir, targets=[pm])
+                            tmp_payload = os.path.join(tmp_payload_dir, pm.replace("/", os.sep))
+                elif kind.startswith("tar"):
+                    tf, extras = _open_tar_reader(archive_path, kind)
+                    try:
+                        for m in tf:
+                            if m.isfile() and m.name.replace("\\", "/").split("/")[-1].lower() == "payload.bin":
+                                src = tf.extractfile(m)
+                                if src is not None:
+                                    with src, open(tmp_payload, "wb") as dst:
+                                        shutil.copyfileobj(src, dst, 1024 * 1024)
+                                break
+                    finally:
+                        tf.close()
+                        for h in extras:
+                            try:
+                                h.close()
+                            except Exception:
+                                pass
+                if os.path.isfile(tmp_payload):
+                    out_files.extend(_extract_payload_from_seekable(tmp_payload, 0, output_dir, targets, progress_cb, cancel_flag))
+            finally:
+                shutil.rmtree(tmp_payload_dir, ignore_errors=True)
+
+    if archive_sels:
+        if kind == "7z":
+            import tempfile
+            tmp_7z = tempfile.mkdtemp(prefix="leaf_7z_sel_")
+            try:
+                targets_7z = [e.zip_entry_path for e in archive_sels]
+                with py7zr.SevenZipFile(archive_path, mode="r") as z7:
+                    z7.extract(path=tmp_7z, targets=targets_7z)
+                for idx, e in enumerate(archive_sels, 1):
+                    src_f = os.path.join(tmp_7z, e.zip_entry_path.replace("/", os.sep))
+                    dst_f = os.path.join(output_dir, e.output_file_name)
+                    if os.path.isfile(src_f):
+                        shutil.move(src_f, dst_f)
+                        out_files.append(dst_f)
+                    if progress_cb:
+                        progress_cb(idx, len(archive_sels), 0.0, e.output_file_name)
+            finally:
+                shutil.rmtree(tmp_7z, ignore_errors=True)
+        elif kind.startswith("tar"):
+            wanted = {e.zip_entry_path: e.output_file_name for e in archive_sels}
+            total_d = max(1, sum(max(0, e.size_bytes) for e in archive_sels))
+            done_d = 0
+            t0 = time.time()
+            tf, extras = _open_tar_reader(archive_path, kind)
+            try:
+                for m in tf:
+                    if m.isfile() and m.name in wanted:
+                        if cancel_flag and cancel_flag():
+                            raise InterruptedError("Cancelled")
+                        out_name = wanted[m.name]
+                        out_path = os.path.join(output_dir, out_name)
+                        src = tf.extractfile(m)
+                        if src is None:
+                            continue
+                        with src, open(out_path, "wb") as dst:
+                            while True:
+                                if cancel_flag and cancel_flag():
+                                    raise InterruptedError("Cancelled")
+                                buf = src.read(1024 * 1024)
+                                if not buf:
+                                    break
+                                dst.write(buf)
+                                done_d += len(buf)
+                                if progress_cb:
+                                    elapsed = max(0.1, time.time() - t0)
+                                    progress_cb(min(total_d, done_d), total_d, (done_d / (1024 * 1024)) / elapsed, out_name)
+                        out_files.append(out_path)
+            finally:
+                tf.close()
+                for h in extras:
+                    try:
+                        h.close()
+                    except Exception:
+                        pass
+        elif kind in ("gz", "xz", "bz2", "zst"):
+            for e in archive_sels:
+                out_path = os.path.join(output_dir, e.output_file_name)
+                _decompress_single_stream(archive_path, out_path, kind, progress_cb, cancel_flag)
+                out_files.append(out_path)
 
     if direct_sels:
         total_d = max(1, sum(max(0, e.size_bytes) for e in direct_sels))
