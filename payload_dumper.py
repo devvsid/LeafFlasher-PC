@@ -1,9 +1,11 @@
 import bz2
+import gzip
 import hashlib
 import io
 import lzma
 import os
 import struct
+import tarfile
 import threading
 import time
 import zipfile
@@ -12,6 +14,11 @@ from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
 import zstandard as zstd
+
+try:
+    import py7zr
+except ImportError:
+    py7zr = None
 
 PAYLOAD_MAGIC = 0x43724155  # "CrAU"
 
@@ -533,31 +540,145 @@ def extract_selected_partitions(
     return out_files
 
 
-def extract_full_rom_zip(
+_NESTED_ARCHIVE_EXTS = (
+    ".zip", ".7z", ".tar", ".tgz", ".tbz2", ".txz", ".tzst",
+    ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst",
+    ".gz", ".xz", ".bz2", ".zst",
+)
+
+
+def is_archive_filename(name: str) -> bool:
+    low = os.path.basename(name).lower()
+    return low.endswith(_NESTED_ARCHIVE_EXTS)
+
+
+def _strip_single_comp_ext(name: str) -> str:
+    low = name.lower()
+    for ext in (".zst", ".xz", ".gz", ".bz2"):
+        if low.endswith(ext):
+            return name[:-len(ext)]
+    return name
+
+
+def _detect_archive_kind(path: str) -> str:
+    low = path.lower()
+    try:
+        with open(path, "rb") as f:
+            sig = f.read(8)
+    except OSError:
+        sig = b""
+    if len(sig) >= 4 and struct.unpack(">I", sig[:4])[0] == PAYLOAD_MAGIC:
+        return "payload"
+    if len(sig) >= 6 and sig[:6] == b"7z\xbc\xaf\x27\x1c":
+        return "7z"
+    if len(sig) >= 4 and sig[:4] in (b"PK\x03\x04", b"PK\x05\x06"):
+        return "zip"
+    if len(sig) >= 4 and sig[:4] == b"\x28\xb5\x2f\xfd":
+        if low.endswith((".tar.zst", ".tzst")):
+            return "tar.zst"
+        return "zst"
+    if len(sig) >= 6 and sig[:6] == b"\xfd7zXZ\x00":
+        if low.endswith((".tar.xz", ".txz")):
+            return "tar.xz"
+        return "xz"
+    if len(sig) >= 3 and sig[:3] == b"BZh":
+        if low.endswith((".tar.bz2", ".tbz2")):
+            return "tar.bz2"
+        return "bz2"
+    if len(sig) >= 2 and sig[:2] == b"\x1f\x8b":
+        if low.endswith((".tar.gz", ".tgz")):
+            return "tar.gz"
+        return "gz"
+    if low.endswith((".tar.zst", ".tzst")):
+        return "tar.zst"
+    if low.endswith((".tar.xz", ".txz")):
+        return "tar.xz"
+    if low.endswith((".tar.bz2", ".tbz2")):
+        return "tar.bz2"
+    if low.endswith((".tar.gz", ".tgz")):
+        return "tar.gz"
+    if low.endswith(".tar") or tarfile.is_tarfile(path):
+        return "tar"
+    if low.endswith(".7z"):
+        return "7z"
+    if low.endswith(".zip"):
+        return "zip"
+    return "unknown"
+
+
+def _decompress_single_stream(
+    src_path: str,
+    dest_path: str,
+    kind: str,
+    progress_cb: Optional[Callable[[int, int, float, str], None]],
+    cancel_flag: Optional[Callable[[], bool]],
+) -> str:
+    os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+    total = max(1, os.path.getsize(src_path))
+    t0 = time.time()
+    done = 0
+
+    def _copy_reader(reader):
+        nonlocal done
+        with open(dest_path, "wb") as dst:
+            while True:
+                if cancel_flag and cancel_flag():
+                    raise InterruptedError("Extraction cancelled")
+                buf = reader.read(1024 * 1024)
+                if not buf:
+                    break
+                dst.write(buf)
+                done += len(buf)
+                if progress_cb:
+                    elapsed = max(0.1, time.time() - t0)
+                    progress_cb(min(total, done), total, (done / (1024 * 1024)) / elapsed, os.path.basename(dest_path))
+
+    if kind == "gz":
+        with gzip.open(src_path, "rb") as rf:
+            _copy_reader(rf)
+    elif kind == "xz":
+        with lzma.open(src_path, "rb") as rf:
+            _copy_reader(rf)
+    elif kind == "bz2":
+        with bz2.open(src_path, "rb") as rf:
+            _copy_reader(rf)
+    elif kind == "zst":
+        dctx = zstd.ZstdDecompressor()
+        with open(src_path, "rb") as raw, dctx.stream_reader(raw) as rf:
+            _copy_reader(rf)
+    return dest_path
+
+
+def _extract_tar_file(
     archive_path: str,
     output_dir: str,
-    progress_cb: Optional[Callable[[int, int, float, str], None]] = None,
-    cancel_flag: Optional[Callable[[], bool]] = None,
+    kind: str,
+    progress_cb: Optional[Callable[[int, int, float, str], None]],
+    cancel_flag: Optional[Callable[[], bool]],
 ) -> List[str]:
-    entries = inspect_rom_archive(archive_path)
-    if any(e.origin == "PAYLOAD_BIN" for e in entries):
-        payload_entries = [e for e in entries if e.origin == "PAYLOAD_BIN"]
-        return extract_selected_partitions(archive_path, payload_entries, output_dir, progress_cb, cancel_flag)
-    # Standard Fastboot ZIP: extract all files
     os.makedirs(output_dir, exist_ok=True)
-    with zipfile.ZipFile(archive_path, "r") as zf:
-        members = [m for m in zf.infolist() if not m.is_dir()]
-        total = max(1, sum(max(0, m.file_size) for m in members))
+    out_files: List[str] = []
+    t0 = time.time()
+
+    def _extract_members(tf: tarfile.TarFile):
+        members = [m for m in tf.getmembers() if m.isfile()]
+        total = max(1, sum(max(0, m.size) for m in members))
         done = 0
-        t0 = time.time()
-        out = []
         for m in members:
             if cancel_flag and cancel_flag():
-                raise InterruptedError("Cancelled")
-            dest = os.path.join(output_dir, m.filename.replace("/", os.sep))
+                raise InterruptedError("Extraction cancelled")
+            rel = os.path.normpath(m.name.lstrip("/\\"))
+            if rel.startswith(".."):
+                continue
+            dest = os.path.join(output_dir, rel)
             os.makedirs(os.path.dirname(dest), exist_ok=True)
-            with zf.open(m, "r") as src, open(dest, "wb") as dst:
+            src = tf.extractfile(m)
+            if src is None:
+                continue
+            with src, open(dest, "wb") as dst:
                 while True:
+                    if cancel_flag and cancel_flag():
+                        raise InterruptedError("Extraction cancelled")
                     buf = src.read(1024 * 1024)
                     if not buf:
                         break
@@ -566,5 +687,182 @@ def extract_full_rom_zip(
                     if progress_cb:
                         elapsed = max(0.1, time.time() - t0)
                         progress_cb(min(total, done), total, (done / (1024 * 1024)) / elapsed, os.path.basename(dest))
-            out.append(dest)
-        return out
+            out_files.append(dest)
+
+    if kind == "tar.zst":
+        dctx = zstd.ZstdDecompressor()
+        with open(archive_path, "rb") as raw, dctx.stream_reader(raw) as zr, tarfile.open(fileobj=zr, mode="r|*") as tf:
+            for m in tf:
+                if not m.isfile():
+                    continue
+                if cancel_flag and cancel_flag():
+                    raise InterruptedError("Extraction cancelled")
+                rel = os.path.normpath(m.name.lstrip("/\\"))
+                if rel.startswith(".."):
+                    continue
+                dest = os.path.join(output_dir, rel)
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                src = tf.extractfile(m)
+                if src is None:
+                    continue
+                with src, open(dest, "wb") as dst:
+                    while True:
+                        buf = src.read(1024 * 1024)
+                        if not buf:
+                            break
+                        dst.write(buf)
+                out_files.append(dest)
+                if progress_cb:
+                    progress_cb(len(out_files), max(len(out_files), 10), 10.0, os.path.basename(dest))
+    else:
+        mode_map = {"tar": "r:", "tar.gz": "r:gz", "tar.xz": "r:xz", "tar.bz2": "r:bz2"}
+        with tarfile.open(archive_path, mode_map.get(kind, "r:*")) as tf:
+            _extract_members(tf)
+    return out_files
+
+
+def _extract_7z_file(
+    archive_path: str,
+    output_dir: str,
+    progress_cb: Optional[Callable[[int, int, float, str], None]],
+    cancel_flag: Optional[Callable[[], bool]],
+) -> List[str]:
+    if py7zr is None:
+        raise RuntimeError("py7zr is required to extract .7z archives")
+    if cancel_flag and cancel_flag():
+        raise InterruptedError("Extraction cancelled")
+    os.makedirs(output_dir, exist_ok=True)
+    if progress_cb:
+        progress_cb(10, 100, 0.0, f"Extracting {os.path.basename(archive_path)}…")
+    out_files: List[str] = []
+    with py7zr.SevenZipFile(archive_path, mode="r") as z7:
+        names = [n for n in z7.getnames() if not n.endswith("/")]
+        z7.extractall(path=output_dir)
+        for idx, n in enumerate(names, 1):
+            p = os.path.join(output_dir, n.replace("/", os.sep))
+            if os.path.isfile(p):
+                out_files.append(p)
+            if progress_cb:
+                progress_cb(idx, max(1, len(names)), 0.0, os.path.basename(p))
+    return out_files
+
+
+def _unpack_single_container(
+    archive_path: str,
+    output_dir: str,
+    progress_cb: Optional[Callable[[int, int, float, str], None]],
+    cancel_flag: Optional[Callable[[], bool]],
+) -> List[str]:
+    kind = _detect_archive_kind(archive_path)
+    if kind == "payload":
+        return _extract_payload_from_seekable(archive_path, 0, output_dir, None, progress_cb, cancel_flag)
+    if kind == "zip":
+        entries = inspect_rom_archive(archive_path)
+        payload_entries = [e for e in entries if e.origin == "PAYLOAD_BIN"]
+        if payload_entries:
+            out_files = extract_selected_partitions(archive_path, payload_entries, output_dir, progress_cb, cancel_flag)
+            # Also extract scripts / any direct non-payload archives/images alongside payload
+            with zipfile.ZipFile(archive_path, "r") as zf:
+                for m in zf.infolist():
+                    if m.is_dir():
+                        continue
+                    base_low = os.path.basename(m.filename).lower()
+                    if base_low == "payload.bin":
+                        continue
+                    if is_archive_filename(base_low) or base_low.endswith((".img", ".bin", ".raw", ".bat", ".sh")):
+                        dest = os.path.join(output_dir, m.filename.replace("/", os.sep))
+                        os.makedirs(os.path.dirname(dest), exist_ok=True)
+                        with zf.open(m, "r") as src, open(dest, "wb") as dst:
+                            while True:
+                                buf = src.read(1024 * 1024)
+                                if not buf:
+                                    break
+                                dst.write(buf)
+                        out_files.append(dest)
+            return out_files
+        os.makedirs(output_dir, exist_ok=True)
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            members = [m for m in zf.infolist() if not m.is_dir()]
+            total = max(1, sum(max(0, m.file_size) for m in members))
+            done = 0
+            t0 = time.time()
+            out = []
+            for m in members:
+                if cancel_flag and cancel_flag():
+                    raise InterruptedError("Cancelled")
+                dest = os.path.join(output_dir, m.filename.replace("/", os.sep))
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                with zf.open(m, "r") as src, open(dest, "wb") as dst:
+                    while True:
+                        buf = src.read(1024 * 1024)
+                        if not buf:
+                            break
+                        dst.write(buf)
+                        done += len(buf)
+                        if progress_cb:
+                            elapsed = max(0.1, time.time() - t0)
+                            progress_cb(min(total, done), total, (done / (1024 * 1024)) / elapsed, os.path.basename(dest))
+                out.append(dest)
+            return out
+    if kind == "7z":
+        return _extract_7z_file(archive_path, output_dir, progress_cb, cancel_flag)
+    if kind.startswith("tar"):
+        return _extract_tar_file(archive_path, output_dir, kind, progress_cb, cancel_flag)
+    if kind in ("gz", "xz", "bz2", "zst"):
+        inner_name = _strip_single_comp_ext(os.path.basename(archive_path))
+        dest_file = os.path.join(output_dir, inner_name)
+        _decompress_single_stream(archive_path, dest_file, kind, progress_cb, cancel_flag)
+        if _detect_archive_kind(dest_file) in ("tar", "zip", "7z", "payload"):
+            nested_out = _unpack_single_container(dest_file, output_dir, progress_cb, cancel_flag)
+            try:
+                os.remove(dest_file)
+            except OSError:
+                pass
+            return nested_out
+        return [dest_file]
+    raise ValueError(f"Unsupported archive format: {os.path.basename(archive_path)}")
+
+
+def extract_full_rom_zip(
+    archive_path: str,
+    output_dir: str,
+    progress_cb: Optional[Callable[[int, int, float, str], None]] = None,
+    cancel_flag: Optional[Callable[[], bool]] = None,
+    _depth: int = 0,
+) -> List[str]:
+    """
+    Extract .zip, .7z, .tar, .tar.gz/.tgz, .tar.xz/.txz, .tar.bz2, .tar.zst,
+    single compressed streams (.gz/.xz/.bz2/.zst), or raw payload.bin,
+    including any nested archives or payload.bin discovered inside (up to depth 2).
+    """
+    os.makedirs(output_dir, exist_ok=True)
+    out = _unpack_single_container(archive_path, output_dir, progress_cb, cancel_flag)
+
+    if _depth < 2:
+        final_out: List[str] = []
+        for fpath in out:
+            if not os.path.isfile(fpath):
+                continue
+            low_name = os.path.basename(fpath).lower()
+            is_nested_payload = (low_name == "payload.bin")
+            if is_nested_payload or is_archive_filename(low_name):
+                nested_kind = _detect_archive_kind(fpath)
+                if nested_kind != "unknown":
+                    sub_dir = os.path.dirname(fpath) or output_dir
+                    nested_files = extract_full_rom_zip(
+                        fpath,
+                        sub_dir,
+                        progress_cb=progress_cb,
+                        cancel_flag=cancel_flag,
+                        _depth=_depth + 1,
+                    )
+                    final_out.extend(nested_files)
+                    try:
+                        os.remove(fpath)
+                    except OSError:
+                        pass
+                    continue
+            final_out.append(fpath)
+        out = final_out
+
+    return out

@@ -8,6 +8,12 @@ binaries = []
 hiddenimports = []
 tmp_ret = collect_all('libusb_package')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+for _pkg in ('py7zr', 'multivolumefile', 'bcj', 'inflate64', 'pyppmd', 'pyzstd'):
+    try:
+        _r = collect_all(_pkg)
+        datas += _r[0]; binaries += _r[1]; hiddenimports += _r[2]
+    except Exception:
+        pass
 
 icon = ['assets/icon.ico'] if sys.platform == 'win32' else ['assets/icon.png']
 win_ver = 'installer/win_version_info.txt' if sys.platform == 'win32' else None
