@@ -294,6 +294,10 @@ def detect_connected_device() -> Tuple[DeviceMode, Optional[DeviceInfo]]:
 
     # Avoid unnecessary adb server wakeups when no ADB USB interface is connected
     if find_android_usb_interface(target_proto=1) is None:
+        from usb_transport import find_android_mtp_usb_interface
+        mtp_name = find_android_mtp_usb_interface()
+        if mtp_name:
+            return DeviceMode.OS_MTP, DeviceInfo(product=mtp_name, serial="MTP")
         return DeviceMode.DISCONNECTED, None
 
     rc_a, out_a = run_tool("adb", ["devices", "-l"], timeout=3.0)

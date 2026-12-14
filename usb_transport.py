@@ -23,6 +23,7 @@ class DeviceMode(Enum):
     ADB_RECOVERY = "ADB_RECOVERY"
     ADB_SIDELOAD = "ADB_SIDELOAD"
     ADB_UNAUTHORIZED = "ADB_UNAUTHORIZED"
+    OS_MTP = "OS_MTP"
     RECONNECTING = "RECONNECTING"
 
     @property
@@ -67,6 +68,26 @@ def find_android_usb_interface(target_proto: Optional[int] = None) -> Optional[T
     except Exception:
         return None
 
+
+def find_android_mtp_usb_interface() -> Optional[str]:
+    """Detects an Android phone connected in OS File Transfer (MTP / PTP) mode."""
+    try:
+        backend = libusb_package.get_libusb1_backend()
+        devices = usb.core.find(find_all=True, backend=backend) or []
+    except Exception:
+        return None
+    for dev in devices:
+        try:
+            if dev.idVendor == 0x0E8D and dev.idProduct in MTK_IGNORED_PIDS:
+                continue
+            for cfg in dev:
+                for intf in cfg:
+                    if intf.bInterfaceClass == 6 and intf.bInterfaceSubClass == 1:
+                        return str(getattr(dev, "product", "") or "Android File Transfer (MTP)")
+        except Exception:
+            continue
+    return None
+
     for dev in devices:
         try:
             if dev.idVendor == 0x0E8D and dev.idProduct in MTK_IGNORED_PIDS:
@@ -88,6 +109,26 @@ def find_android_usb_interface(target_proto: Optional[int] = None) -> Optional[T
                                 ep_out = ep.bEndpointAddress
                     if ep_in is not None and ep_out is not None:
                         return dev, intf.bInterfaceNumber, ep_in, ep_out, intf.bInterfaceProtocol
+        except Exception:
+            continue
+    return None
+
+
+def find_android_mtp_usb_interface() -> Optional[str]:
+    """Detects an Android phone connected in OS File Transfer (MTP / PTP) mode."""
+    try:
+        backend = libusb_package.get_libusb1_backend()
+        devices = usb.core.find(find_all=True, backend=backend) or []
+    except Exception:
+        return None
+    for dev in devices:
+        try:
+            if dev.idVendor == 0x0E8D and dev.idProduct in MTK_IGNORED_PIDS:
+                continue
+            for cfg in dev:
+                for intf in cfg:
+                    if intf.bInterfaceClass == 6 and intf.bInterfaceSubClass == 1:
+                        return str(getattr(dev, "product", "") or "Android File Transfer (MTP)")
         except Exception:
             continue
     return None
