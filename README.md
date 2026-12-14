@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Cross-platform desktop flasher for Android ROMs, <code>payload.bin</code> OTAs, <code>.img</code> partitions, Recovery ADB Sideload, and full developer log capture on Windows &amp; Linux.</b><br />
-  by <b>sid_imp</b> (<a href="https://github.com/devvsid">@devvsid</a> · <a href="https://t.me/sid_imp">Telegram</a>)
+  by <b>sid_imp</b> (<a href="https://github.com/devvsid">@devvsid</a> · <a href="https://t.me/leafflashersupport">Telegram Support</a>)
 </p>
 
 <p align="center">
@@ -72,6 +72,8 @@ Step-by-step zero-to-done instructions for every platform (each guide links to a
 
 - **4-Step Guided Full ROM Flasher:** Flash compressed ROM archives (`.zip`, `.7z`, `.tar`, `.tar.gz`, `.tgz`, `.tar.xz`, `.txz`, `.tar.bz2`, `.tar.zst`, single-file `.gz`/`.xz`/`.bz2`/`.zst`, and nested archives inside archives!), A/B OTA `payload.bin`s, or extracted folders with clear choices for **Slot A / B / A+B**, **Restart Phone / Bootloader / Reboot Recovery**, **Clean Wipe vs. Dirty Update**, **per-image Flash/Skip exclusions** inside `Files`, **extra Magisk / KernelSU `.img` overrides** (with automatic partition target prompt for unrecognized filenames), **Port ROM logical partition cleanup** on user selection, and **dm-verity disable**.
 - **Non-Panic Flashing Hints & Interactive Error Fixes:** Displays live USB & Bootloader → FastbootD instructions above progress so screen reboots never confuse you, and **Fix This Error** helpers diagnose failures with 1-click **Auto-Free Logical Space** (`super_empty.img` / logical cleanup) or **Switch to FastbootD** repair actions.
+- **Developer `.bat` / `.sh` Script Compatibility:** Detects and executes developer `.bat` / `.cmd` / `.sh` flashing scripts (including multi-line loops, variable expansion, `delete-logical-partition`, `create-logical-partition`, `resize-logical-partition`, and direct-FastbootD sequences) with a choice between **Use Provided Script** and the **Built-in 4-Way** wizard.
+- **Native ADB / Recovery File Manager (`Files` Tab):** Automatically enables when connected via Recovery ADB or OS USB Debugging — browse device storage, multi-select, **Copy / Cut / Paste Here** (ZArchiver-style clipboard), create folders, write files, rename, delete, upload, and download directly.
 - **Automatic Bootloader ↔ FastbootD Switching:** Automatically flashes firmware partitions in **Bootloader**, reboots into **FastbootD** for dynamic logical partitions (`system`, `vendor`, `product`, `odm`, `*_dlkm`), cancels stuck snapshots, and reclaims opposite-slot `super` space when needed.
 - **Windows USB Driver Self-Checkup & Repair:** Instant PnP USB scan alerts you when Windows hits a **Code 28 / missing WinUSB driver** during Bootloader or FastbootD transitions, with a built-in universal **Fix USB Driver** installer.
 - **Universal Connection Detection:** Detects **OS ADB**, **ADB Unauthorized**, **Recovery ADB**, **Recovery ADB Sideload**, **Bootloader**, and **FastbootD** smoothly across Windows & Linux.
@@ -158,6 +160,9 @@ python -m PyInstaller --noconfirm LeafFlasher.spec
 
 ---
 
-## License
+## License & Support
 
 Copyright © 2026 **sid_imp** — Licensed under the [**Apache License, Version 2.0**](LICENSE) (see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE)).
+
+- **GitHub:** [@devvsid](https://github.com/devvsid)
+- **Telegram Support Channel:** [@leafflashersupport](https://t.me/leafflashersupport)

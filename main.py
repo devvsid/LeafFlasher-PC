@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
     QGridLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -71,11 +72,14 @@ from flash_engine import (
     FlashPlanOptions,
     RomPartitionItem,
     auto_free_logical_space,
+    detect_rom_script,
+    execute_parsed_script,
     execute_rom_flash,
     guess_partition_from_filename,
     index_rom_folder,
     is_known_partition_filename,
     merge_rom_items_with_overrides,
+    parse_rom_script,
     plan_rom_flash_steps,
 )
 import driver_check
@@ -87,7 +91,16 @@ from payload_dumper import (
     inspect_rom_archive,
 )
 from pt_bridge import (
+    adb_copy,
+    adb_delete,
     adb_has_device,
+    adb_list_dir,
+    adb_mkdir,
+    adb_move,
+    adb_pull_file,
+    adb_push_file,
+    adb_rename,
+    adb_shell_checked,
     adb_sideload_zip,
     detect_connected_device,
     fastboot_command,
@@ -1350,6 +1363,8 @@ class UiSignals(QObject):
     selective_done = Signal(list, str)
     cmd_line = Signal(str)
     cmd_status = Signal(str, str)
+    files_loaded = Signal(bool, list, str)
+    files_op_done = Signal(bool, str)
 
 
 def make_info_btn(tooltip: str, on_click) -> GlowButton:
@@ -1969,6 +1984,13 @@ class LeafFlasherMainWindow(QMainWindow):
         self.rom_source_path = ""
         self.rom_unpacked_dir = ""
         self.rom_items: List[RomPartitionItem] = []
+        self.detected_script_path = ""
+        self.script_steps = []
+        self.script_caps = {}
+        self.use_provided_script = False
+        self.adb_dir = "/sdcard"
+        self.adb_entries = []
+        self.adb_clipboard = None
         self.wizard_step = 0
         self.plan_opts = FlashPlanOptions()
         self.is_paused = False
@@ -2184,6 +2206,7 @@ class LeafFlasherMainWindow(QMainWindow):
             ("Partition", "layers", False),
             ("Sideload", "sideload", True),
             ("Tools", "terminal", False),
+            ("Files", "folder", False),
         ]
         for idx, (label, icon_name, is_cyan) in enumerate(nav_items):
             b = GlowButton(f"   {label}", glow_color="#38BDF8" if is_cyan else "#1ED484")
@@ -2195,6 +2218,8 @@ class LeafFlasherMainWindow(QMainWindow):
             b.setIcon(svg_icon(icon_name, init_color, 22))
             b.setIconSize(QSize(22, 22))
             b.clicked.connect(lambda _, i=idx: self._switch_tab(i))
+            if idx == 4:
+                b.setVisible(False)
             nd_lay.addWidget(b)
             self.nav_btns.append(b)
         sidebar_lay.addLayout(nd_lay)
@@ -2263,6 +2288,7 @@ class LeafFlasherMainWindow(QMainWindow):
         self.stack.addWidget(self._build_partition_tab())
         self.stack.addWidget(self._build_sideload_tab())
         self.stack.addWidget(self._build_tools_tab())
+        self.stack.addWidget(self._build_files_tab())
         right_col.addWidget(self.stack, 1)
         outer_lay.addLayout(right_col, 7)
 
@@ -2443,6 +2469,33 @@ class LeafFlasherMainWindow(QMainWindow):
         wl.setContentsMargins(16, 12, 16, 12)
         wl.setSpacing(9)
 
+        # Provided Script Ready banner (shown instead of 4-way wizard when dev .bat/.sh handles slot & wipe)
+        self.script_ready_card = OneUiBubbleFrame("StatusCardGreen")
+        self.script_ready_card.setVisible(False)
+        srl = QHBoxLayout(self.script_ready_card)
+        srl.setContentsMargins(14, 12, 14, 12)
+        srl.setSpacing(10)
+        sr_col = QVBoxLayout()
+        sr_col.setSpacing(3)
+        self.lbl_script_ready_title = QLabel("Provided Flashing Script Ready")
+        self.lbl_script_ready_title.setStyleSheet("color: #1ED484; font-size: 14px; font-weight: 800; background: transparent; border: none;")
+        self.lbl_script_ready_sub = QLabel("")
+        self.lbl_script_ready_sub.setWordWrap(True)
+        self.lbl_script_ready_sub.setStyleSheet("color: #D6E6DE; font-size: 12px; font-weight: 600; background: transparent; border: none;")
+        sr_col.addWidget(self.lbl_script_ready_title)
+        sr_col.addWidget(self.lbl_script_ready_sub)
+        self.btn_switch_to_4way = GlowButton("Use 4-Way Instead")
+        self.btn_switch_to_4way.setObjectName("SmallChipBtn")
+        self.btn_switch_to_4way.clicked.connect(lambda: self._set_use_provided_script(False))
+        srl.addLayout(sr_col, 1)
+        srl.addWidget(self.btn_switch_to_4way)
+        wl.addWidget(self.script_ready_card)
+
+        self.wiz_body_wrap = QWidget()
+        wbl = QVBoxLayout(self.wiz_body_wrap)
+        wbl.setContentsMargins(0, 0, 0, 0)
+        wbl.setSpacing(9)
+
         # 5-step pill strip (1 Boot • 2 Wipe • 3 Files • 4 Verity • 5 Summary)
         strip_row = QHBoxLayout()
         strip_row.setSpacing(8)
@@ -2454,7 +2507,7 @@ class LeafFlasherMainWindow(QMainWindow):
             sb.clicked.connect(lambda _, idx=st_idx: self._jump_wizard(idx))
             strip_row.addWidget(sb, 1)
             self.wiz_step_btns.append(sb)
-        wl.addLayout(strip_row)
+        wbl.addLayout(strip_row)
 
         wh = QHBoxLayout()
         wh.setSpacing(10)
@@ -2469,7 +2522,7 @@ class LeafFlasherMainWindow(QMainWindow):
         wh.addWidget(self.lbl_wiz_title)
         wh.addStretch(1)
         wh.addWidget(make_info_btn("Explain this step", self._show_current_wizard_info))
-        wl.addLayout(wh)
+        wbl.addLayout(wh)
 
         self.wiz_stack = QStackedWidget()
 
@@ -2671,7 +2724,8 @@ class LeafFlasherMainWindow(QMainWindow):
             self.sum_btns.append(sb)
         self.wiz_stack.addWidget(s4)
 
-        wl.addWidget(self.wiz_stack)
+        wbl.addWidget(self.wiz_stack)
+        wl.addWidget(self.wiz_body_wrap)
 
         # Live non-panic flashing hints banner above progress bar
         self.flash_hints_box = OneUiBubbleFrame("StatusCardCyan")
@@ -2883,6 +2937,329 @@ class LeafFlasherMainWindow(QMainWindow):
         lay.addStretch(1)
         return self._make_scroll(w)
 
+    # ---------------- ADB FILE MANAGER HANDLERS ----------------
+    def _refresh_adb_files(self, path: Optional[str] = None):
+        target = (path if path is not None else self.adb_dir).strip() or "/"
+        target = "/" if target == "/" else target.rstrip("/")
+        self.adb_dir = target
+        self.files_path_input.setText(target)
+        self.lbl_files_status.setText(f"Loading {target}…")
+
+        def run():
+            ok, entries, err = adb_list_dir(target)
+            self.signals.files_loaded.emit(ok, entries, err)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _on_adb_files_loaded(self, ok: bool, entries: list, err: str):
+        self.files_list.clear()
+        if not ok:
+            self.adb_entries = []
+            self.lbl_files_status.setText(f"✗ {err or 'Unable to list directory'}")
+            return
+        self.adb_entries = entries
+        for ent in entries:
+            is_dir = bool(ent["is_dir"])
+            sz_txt = "Folder" if is_dir else format_bytes(int(ent["size"]))
+            prefix = "📁" if is_dir else "📄"
+            it = QListWidgetItem(f"{prefix}  {ent['name']}   ({sz_txt})")
+            it.setData(Qt.UserRole, ent)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Unchecked)
+            self.files_list.addItem(it)
+        self.lbl_files_status.setText(f"{len(entries)} item(s) in {self.adb_dir}")
+
+    def _on_adb_files_op_done(self, ok: bool, msg: str):
+        self._show_workspace_banner(ok, msg)
+        self.signals.log.emit(("✓ " if ok else "✗ ") + msg)
+        if ok and self.adb_clipboard and self.adb_clipboard[0] == "cut" and "Moved" in msg:
+            self._adb_clear_clipboard()
+        self._refresh_adb_files(self.adb_dir)
+
+    def _adb_selected_entries(self) -> List[dict]:
+        out = []
+        for idx in range(self.files_list.count()):
+            it = self.files_list.item(idx)
+            if it.checkState() == Qt.Checked or it.isSelected():
+                out.append(it.data(Qt.UserRole))
+        return out
+
+    def _adb_navigate_up(self):
+        if self.adb_dir == "/":
+            return
+        parent = self.adb_dir.rsplit("/", 1)[0] or "/"
+        self._refresh_adb_files(parent)
+
+    def _on_adb_file_double_clicked(self, item: QListWidgetItem):
+        ent = item.data(Qt.UserRole)
+        if ent and ent.get("is_dir"):
+            self._refresh_adb_files(str(ent["full_path"]))
+
+    def _adb_select_all(self):
+        for idx in range(self.files_list.count()):
+            self.files_list.item(idx).setCheckState(Qt.Checked)
+
+    def _adb_copy_selected(self):
+        sel = self._adb_selected_entries()
+        if not sel:
+            return
+        self.adb_clipboard = ("copy", [str(e["full_path"]) for e in sel])
+        self.lbl_files_clip.setText(f"Copy {len(sel)} item(s) — open target folder and click Paste Here")
+        self.files_clip_bar.setVisible(True)
+
+    def _adb_cut_selected(self):
+        sel = self._adb_selected_entries()
+        if not sel:
+            return
+        self.adb_clipboard = ("cut", [str(e["full_path"]) for e in sel])
+        self.lbl_files_clip.setText(f"Move {len(sel)} item(s) — open target folder and click Paste Here")
+        self.files_clip_bar.setVisible(True)
+
+    def _adb_clear_clipboard(self):
+        self.adb_clipboard = None
+        self.files_clip_bar.setVisible(False)
+
+    def _adb_paste_here(self):
+        if not self.adb_clipboard:
+            return
+        op, paths = self.adb_clipboard
+        dest = self.adb_dir
+
+        def run():
+            ok_cnt = 0
+            last_err = ""
+            for p in paths:
+                ok, msg = adb_copy(p, dest) if op == "copy" else adb_move(p, dest)
+                if ok:
+                    ok_cnt += 1
+                else:
+                    last_err = msg
+            verb = "Copied" if op == "copy" else "Moved"
+            if ok_cnt == len(paths):
+                self.signals.files_op_done.emit(True, f"{verb} {ok_cnt} item(s) to {dest}")
+            else:
+                self.signals.files_op_done.emit(False, last_err or f"{verb} {ok_cnt}/{len(paths)} item(s)")
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _adb_new_folder(self):
+        name, ok = QInputDialog.getText(self, "New Folder", "Folder name:")
+        if not ok or not name.strip():
+            return
+        clean = name.strip().replace("/", "")
+        target = f"/{clean}" if self.adb_dir == "/" else f"{self.adb_dir}/{clean}"
+
+        def run():
+            res_ok, msg = adb_mkdir(target)
+            self.signals.files_op_done.emit(res_ok, f"Created {clean}" if res_ok else msg)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _adb_write_file(self):
+        name, ok = QInputDialog.getText(self, "Write New File", "Filename (e.g. notes.txt):")
+        if not ok or not name.strip():
+            return
+        content, ok2 = QInputDialog.getMultiLineText(self, "Write File", f"Contents for {name.strip()}:")
+        if not ok2:
+            return
+        clean = name.strip().replace("/", "")
+        remote = f"/{clean}" if self.adb_dir == "/" else f"{self.adb_dir}/{clean}"
+
+        def run():
+            fd, tmp_p = tempfile.mkstemp(prefix="leaf_adb_write_")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(content)
+                res_ok, msg = adb_push_file(tmp_p, remote)
+                self.signals.files_op_done.emit(res_ok, f"Saved {clean}" if res_ok else msg)
+            finally:
+                try:
+                    os.remove(tmp_p)
+                except Exception:
+                    pass
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _adb_rename_selected(self):
+        sel = self._adb_selected_entries()
+        if not sel:
+            return
+        ent = sel[0]
+        new_name, ok = QInputDialog.getText(self, "Rename", "New name:", text=str(ent["name"]))
+        if not ok or not new_name.strip():
+            return
+        clean = new_name.strip().replace("/", "")
+        new_path = f"/{clean}" if self.adb_dir == "/" else f"{self.adb_dir}/{clean}"
+
+        def run():
+            res_ok, msg = adb_rename(str(ent["full_path"]), new_path)
+            self.signals.files_op_done.emit(res_ok, f"Renamed to {clean}" if res_ok else msg)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _adb_delete_selected(self):
+        sel = self._adb_selected_entries()
+        if not sel:
+            return
+        paths = [str(e["full_path"]) for e in sel]
+        if not show_confirm_popup(
+            self,
+            f"Delete {len(paths)} item(s)?",
+            "\n".join(paths[:8]),
+            "Delete",
+            "Cancel",
+            caution=True,
+        ):
+            return
+
+        def run():
+            res_ok, msg = adb_delete(paths)
+            self.signals.files_op_done.emit(res_ok, f"Deleted {len(paths)} item(s)" if res_ok else msg)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _adb_upload_files(self):
+        files, _ = QFileDialog.getOpenFileNames(self, "Upload Files to Device", "", "All Files (*.*)")
+        if not files:
+            return
+        dest = self.adb_dir
+
+        def run():
+            ok_cnt = 0
+            last_err = ""
+            for fp in files:
+                remote = f"/{os.path.basename(fp)}" if dest == "/" else f"{dest}/{os.path.basename(fp)}"
+                res_ok, msg = adb_push_file(fp, remote)
+                if res_ok:
+                    ok_cnt += 1
+                else:
+                    last_err = msg
+            self.signals.files_op_done.emit(ok_cnt == len(files), f"Uploaded {ok_cnt} file(s)" if ok_cnt == len(files) else last_err)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _adb_download_selected(self):
+        sel = [e for e in self._adb_selected_entries() if not e.get("is_dir")]
+        if not sel:
+            return
+        ent = sel[0]
+        save_to, _ = QFileDialog.getSaveFileName(self, "Download File", str(ent["name"]), "All Files (*.*)")
+        if not save_to:
+            return
+
+        def run():
+            res_ok, msg = adb_pull_file(str(ent["full_path"]), save_to)
+            self.signals.files_op_done.emit(res_ok, f"Downloaded {ent['name']}" if res_ok else msg)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    # ---------------- ADB FILES TAB (ZArchiver-Style Explorer) ----------------
+    def _build_files_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setSpacing(12)
+        lay.setContentsMargins(0, 0, 6, 0)
+
+        c1 = OneUiBubbleFrame("OneUiCard")
+        l1 = QVBoxLayout(c1)
+        l1.setContentsMargins(18, 16, 18, 16)
+        l1.setSpacing(10)
+
+        hdr = QHBoxLayout()
+        lbl_t = QLabel("Device File Manager (ADB / Recovery)")
+        lbl_t.setStyleSheet("font-size: 16px; font-weight: 800; color: #F2F7F4;")
+        hdr.addWidget(lbl_t, 1)
+        btn_up = GlowButton("Up")
+        btn_up.setObjectName("SmallChipBtn")
+        btn_up.clicked.connect(self._adb_navigate_up)
+        btn_ref = GlowButton("Refresh", glow_color="#1ED484")
+        btn_ref.setObjectName("SmallChipBtn")
+        btn_ref.clicked.connect(lambda: self._refresh_adb_files(self.files_path_input.text()))
+        hdr.addWidget(btn_up)
+        hdr.addWidget(btn_ref)
+        l1.addLayout(hdr)
+
+        # Quick storage chips
+        qrow = QHBoxLayout()
+        qrow.setSpacing(6)
+        for qp in ("/sdcard", "/sdcard/Download", "/", "/tmp", "/data/local/tmp"):
+            qb = GlowButton(qp)
+            qb.setObjectName("SmallChipBtn")
+            qb.clicked.connect(lambda _, p=qp: self._refresh_adb_files(p))
+            qrow.addWidget(qb)
+        qrow.addStretch(1)
+        l1.addLayout(qrow)
+
+        # Path bar
+        prow = QHBoxLayout()
+        prow.setSpacing(8)
+        self.files_path_input = QLineEdit("/sdcard")
+        self.files_path_input.returnPressed.connect(lambda: self._refresh_adb_files(self.files_path_input.text()))
+        btn_go = GlowButton("Go", glow_color="#1ED484")
+        btn_go.setObjectName("SmallChipBtn")
+        btn_go.clicked.connect(lambda: self._refresh_adb_files(self.files_path_input.text()))
+        prow.addWidget(self.files_path_input, 1)
+        prow.addWidget(btn_go)
+        l1.addLayout(prow)
+
+        # Sticky ZArchiver-style Clipboard Banner
+        self.files_clip_bar = OneUiBubbleFrame("StatusCardGreen")
+        self.files_clip_bar.setVisible(False)
+        fcl = QHBoxLayout(self.files_clip_bar)
+        fcl.setContentsMargins(12, 8, 12, 8)
+        fcl.setSpacing(8)
+        self.lbl_files_clip = QLabel("")
+        self.lbl_files_clip.setStyleSheet("color: #F2F7F4; font-size: 12px; font-weight: 800; background: transparent; border: none;")
+        btn_paste = GlowButton("Paste Here", glow_color="#1ED484")
+        btn_paste.setObjectName("PillPrimary")
+        btn_paste.clicked.connect(self._adb_paste_here)
+        btn_clip_clr = GlowButton("Clear")
+        btn_clip_clr.setObjectName("SmallChipBtn")
+        btn_clip_clr.clicked.connect(self._adb_clear_clipboard)
+        fcl.addWidget(self.lbl_files_clip, 1)
+        fcl.addWidget(btn_paste)
+        fcl.addWidget(btn_clip_clr)
+        l1.addWidget(self.files_clip_bar)
+
+        # ZArchiver-style Action Bar
+        arow = QHBoxLayout()
+        arow.setSpacing(6)
+        for label, fn in (
+            ("+ Folder", self._adb_new_folder),
+            ("+ Write File", self._adb_write_file),
+            ("Upload", self._adb_upload_files),
+            ("Copy", self._adb_copy_selected),
+            ("Cut", self._adb_cut_selected),
+            ("Rename", self._adb_rename_selected),
+            ("Download", self._adb_download_selected),
+            ("Delete", self._adb_delete_selected),
+            ("Select All", self._adb_select_all),
+        ):
+            ab = GlowButton(label, glow_color="#EF4444" if label == "Delete" else "#1ED484")
+            ab.setObjectName("SmallChipBtn")
+            ab.clicked.connect(fn)
+            arow.addWidget(ab)
+        arow.addStretch(1)
+        l1.addLayout(arow)
+
+        self.files_list = QListWidget()
+        self.files_list.setMinimumHeight(340)
+        self.files_list.setSpacing(4)
+        self.files_list.setStyleSheet(
+            "QListWidget { background-color: #0B120F; border: 1px solid #1F3029; border-radius: 16px; padding: 8px; }"
+            "QListWidget::item { color: #F2F7F4; padding: 7px 10px; border-radius: 10px; font-weight: 700; }"
+            "QListWidget::item:selected { background-color: #123022; color: #7CE8B7; }"
+        )
+        self.files_list.itemDoubleClicked.connect(self._on_adb_file_double_clicked)
+        l1.addWidget(self.files_list, 1)
+
+        self.lbl_files_status = QLabel("Connect phone in Recovery ADB or USB Debugging to browse files.")
+        self.lbl_files_status.setStyleSheet("color: #9BB0A5; font-size: 11px; font-weight: 600;")
+        l1.addWidget(self.lbl_files_status)
+
+        lay.addWidget(c1, 1)
+        return self._make_scroll(w)
+
     # ---------------- SIDELOAD TAB ----------------
     def _build_sideload_tab(self) -> QWidget:
         w = QWidget()
@@ -2961,6 +3338,329 @@ class LeafFlasherMainWindow(QMainWindow):
 
         lay.addWidget(c1)
         lay.addStretch(1)
+        return self._make_scroll(w)
+
+    # ---------------- ADB FILE MANAGER HANDLERS ----------------
+    def _refresh_adb_files(self, path: Optional[str] = None):
+        target = (path if path is not None else self.adb_dir).strip() or "/"
+        target = "/" if target == "/" else target.rstrip("/")
+        self.adb_dir = target
+        self.files_path_input.setText(target)
+        self.lbl_files_status.setText(f"Loading {target}…")
+
+        def run():
+            ok, entries, err = adb_list_dir(target)
+            self.signals.files_loaded.emit(ok, entries, err)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _on_adb_files_loaded(self, ok: bool, entries: list, err: str):
+        self.files_list.clear()
+        if not ok:
+            self.adb_entries = []
+            self.lbl_files_status.setText(f"✗ {err or 'Unable to list directory'}")
+            return
+        self.adb_entries = entries
+        for ent in entries:
+            is_dir = bool(ent["is_dir"])
+            sz_txt = "Folder" if is_dir else format_bytes(int(ent["size"]))
+            prefix = "📁" if is_dir else "📄"
+            it = QListWidgetItem(f"{prefix}  {ent['name']}   ({sz_txt})")
+            it.setData(Qt.UserRole, ent)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Unchecked)
+            self.files_list.addItem(it)
+        self.lbl_files_status.setText(f"{len(entries)} item(s) in {self.adb_dir}")
+
+    def _on_adb_files_op_done(self, ok: bool, msg: str):
+        self._show_workspace_banner(ok, msg)
+        self.signals.log.emit(("✓ " if ok else "✗ ") + msg)
+        if ok and self.adb_clipboard and self.adb_clipboard[0] == "cut" and "Moved" in msg:
+            self._adb_clear_clipboard()
+        self._refresh_adb_files(self.adb_dir)
+
+    def _adb_selected_entries(self) -> List[dict]:
+        out = []
+        for idx in range(self.files_list.count()):
+            it = self.files_list.item(idx)
+            if it.checkState() == Qt.Checked or it.isSelected():
+                out.append(it.data(Qt.UserRole))
+        return out
+
+    def _adb_navigate_up(self):
+        if self.adb_dir == "/":
+            return
+        parent = self.adb_dir.rsplit("/", 1)[0] or "/"
+        self._refresh_adb_files(parent)
+
+    def _on_adb_file_double_clicked(self, item: QListWidgetItem):
+        ent = item.data(Qt.UserRole)
+        if ent and ent.get("is_dir"):
+            self._refresh_adb_files(str(ent["full_path"]))
+
+    def _adb_select_all(self):
+        for idx in range(self.files_list.count()):
+            self.files_list.item(idx).setCheckState(Qt.Checked)
+
+    def _adb_copy_selected(self):
+        sel = self._adb_selected_entries()
+        if not sel:
+            return
+        self.adb_clipboard = ("copy", [str(e["full_path"]) for e in sel])
+        self.lbl_files_clip.setText(f"Copy {len(sel)} item(s) — open target folder and click Paste Here")
+        self.files_clip_bar.setVisible(True)
+
+    def _adb_cut_selected(self):
+        sel = self._adb_selected_entries()
+        if not sel:
+            return
+        self.adb_clipboard = ("cut", [str(e["full_path"]) for e in sel])
+        self.lbl_files_clip.setText(f"Move {len(sel)} item(s) — open target folder and click Paste Here")
+        self.files_clip_bar.setVisible(True)
+
+    def _adb_clear_clipboard(self):
+        self.adb_clipboard = None
+        self.files_clip_bar.setVisible(False)
+
+    def _adb_paste_here(self):
+        if not self.adb_clipboard:
+            return
+        op, paths = self.adb_clipboard
+        dest = self.adb_dir
+
+        def run():
+            ok_cnt = 0
+            last_err = ""
+            for p in paths:
+                ok, msg = adb_copy(p, dest) if op == "copy" else adb_move(p, dest)
+                if ok:
+                    ok_cnt += 1
+                else:
+                    last_err = msg
+            verb = "Copied" if op == "copy" else "Moved"
+            if ok_cnt == len(paths):
+                self.signals.files_op_done.emit(True, f"{verb} {ok_cnt} item(s) to {dest}")
+            else:
+                self.signals.files_op_done.emit(False, last_err or f"{verb} {ok_cnt}/{len(paths)} item(s)")
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _adb_new_folder(self):
+        name, ok = QInputDialog.getText(self, "New Folder", "Folder name:")
+        if not ok or not name.strip():
+            return
+        clean = name.strip().replace("/", "")
+        target = f"/{clean}" if self.adb_dir == "/" else f"{self.adb_dir}/{clean}"
+
+        def run():
+            res_ok, msg = adb_mkdir(target)
+            self.signals.files_op_done.emit(res_ok, f"Created {clean}" if res_ok else msg)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _adb_write_file(self):
+        name, ok = QInputDialog.getText(self, "Write New File", "Filename (e.g. notes.txt):")
+        if not ok or not name.strip():
+            return
+        content, ok2 = QInputDialog.getMultiLineText(self, "Write File", f"Contents for {name.strip()}:")
+        if not ok2:
+            return
+        clean = name.strip().replace("/", "")
+        remote = f"/{clean}" if self.adb_dir == "/" else f"{self.adb_dir}/{clean}"
+
+        def run():
+            fd, tmp_p = tempfile.mkstemp(prefix="leaf_adb_write_")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(content)
+                res_ok, msg = adb_push_file(tmp_p, remote)
+                self.signals.files_op_done.emit(res_ok, f"Saved {clean}" if res_ok else msg)
+            finally:
+                try:
+                    os.remove(tmp_p)
+                except Exception:
+                    pass
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _adb_rename_selected(self):
+        sel = self._adb_selected_entries()
+        if not sel:
+            return
+        ent = sel[0]
+        new_name, ok = QInputDialog.getText(self, "Rename", "New name:", text=str(ent["name"]))
+        if not ok or not new_name.strip():
+            return
+        clean = new_name.strip().replace("/", "")
+        new_path = f"/{clean}" if self.adb_dir == "/" else f"{self.adb_dir}/{clean}"
+
+        def run():
+            res_ok, msg = adb_rename(str(ent["full_path"]), new_path)
+            self.signals.files_op_done.emit(res_ok, f"Renamed to {clean}" if res_ok else msg)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _adb_delete_selected(self):
+        sel = self._adb_selected_entries()
+        if not sel:
+            return
+        paths = [str(e["full_path"]) for e in sel]
+        if not show_confirm_popup(
+            self,
+            f"Delete {len(paths)} item(s)?",
+            "\n".join(paths[:8]),
+            "Delete",
+            "Cancel",
+            caution=True,
+        ):
+            return
+
+        def run():
+            res_ok, msg = adb_delete(paths)
+            self.signals.files_op_done.emit(res_ok, f"Deleted {len(paths)} item(s)" if res_ok else msg)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _adb_upload_files(self):
+        files, _ = QFileDialog.getOpenFileNames(self, "Upload Files to Device", "", "All Files (*.*)")
+        if not files:
+            return
+        dest = self.adb_dir
+
+        def run():
+            ok_cnt = 0
+            last_err = ""
+            for fp in files:
+                remote = f"/{os.path.basename(fp)}" if dest == "/" else f"{dest}/{os.path.basename(fp)}"
+                res_ok, msg = adb_push_file(fp, remote)
+                if res_ok:
+                    ok_cnt += 1
+                else:
+                    last_err = msg
+            self.signals.files_op_done.emit(ok_cnt == len(files), f"Uploaded {ok_cnt} file(s)" if ok_cnt == len(files) else last_err)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _adb_download_selected(self):
+        sel = [e for e in self._adb_selected_entries() if not e.get("is_dir")]
+        if not sel:
+            return
+        ent = sel[0]
+        save_to, _ = QFileDialog.getSaveFileName(self, "Download File", str(ent["name"]), "All Files (*.*)")
+        if not save_to:
+            return
+
+        def run():
+            res_ok, msg = adb_pull_file(str(ent["full_path"]), save_to)
+            self.signals.files_op_done.emit(res_ok, f"Downloaded {ent['name']}" if res_ok else msg)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    # ---------------- ADB FILES TAB (ZArchiver-Style Explorer) ----------------
+    def _build_files_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setSpacing(12)
+        lay.setContentsMargins(0, 0, 6, 0)
+
+        c1 = OneUiBubbleFrame("OneUiCard")
+        l1 = QVBoxLayout(c1)
+        l1.setContentsMargins(18, 16, 18, 16)
+        l1.setSpacing(10)
+
+        hdr = QHBoxLayout()
+        lbl_t = QLabel("Device File Manager (ADB / Recovery)")
+        lbl_t.setStyleSheet("font-size: 16px; font-weight: 800; color: #F2F7F4;")
+        hdr.addWidget(lbl_t, 1)
+        btn_up = GlowButton("Up")
+        btn_up.setObjectName("SmallChipBtn")
+        btn_up.clicked.connect(self._adb_navigate_up)
+        btn_ref = GlowButton("Refresh", glow_color="#1ED484")
+        btn_ref.setObjectName("SmallChipBtn")
+        btn_ref.clicked.connect(lambda: self._refresh_adb_files(self.files_path_input.text()))
+        hdr.addWidget(btn_up)
+        hdr.addWidget(btn_ref)
+        l1.addLayout(hdr)
+
+        # Quick storage chips
+        qrow = QHBoxLayout()
+        qrow.setSpacing(6)
+        for qp in ("/sdcard", "/sdcard/Download", "/", "/tmp", "/data/local/tmp"):
+            qb = GlowButton(qp)
+            qb.setObjectName("SmallChipBtn")
+            qb.clicked.connect(lambda _, p=qp: self._refresh_adb_files(p))
+            qrow.addWidget(qb)
+        qrow.addStretch(1)
+        l1.addLayout(qrow)
+
+        # Path bar
+        prow = QHBoxLayout()
+        prow.setSpacing(8)
+        self.files_path_input = QLineEdit("/sdcard")
+        self.files_path_input.returnPressed.connect(lambda: self._refresh_adb_files(self.files_path_input.text()))
+        btn_go = GlowButton("Go", glow_color="#1ED484")
+        btn_go.setObjectName("SmallChipBtn")
+        btn_go.clicked.connect(lambda: self._refresh_adb_files(self.files_path_input.text()))
+        prow.addWidget(self.files_path_input, 1)
+        prow.addWidget(btn_go)
+        l1.addLayout(prow)
+
+        # Sticky ZArchiver-style Clipboard Banner
+        self.files_clip_bar = OneUiBubbleFrame("StatusCardGreen")
+        self.files_clip_bar.setVisible(False)
+        fcl = QHBoxLayout(self.files_clip_bar)
+        fcl.setContentsMargins(12, 8, 12, 8)
+        fcl.setSpacing(8)
+        self.lbl_files_clip = QLabel("")
+        self.lbl_files_clip.setStyleSheet("color: #F2F7F4; font-size: 12px; font-weight: 800; background: transparent; border: none;")
+        btn_paste = GlowButton("Paste Here", glow_color="#1ED484")
+        btn_paste.setObjectName("PillPrimary")
+        btn_paste.clicked.connect(self._adb_paste_here)
+        btn_clip_clr = GlowButton("Clear")
+        btn_clip_clr.setObjectName("SmallChipBtn")
+        btn_clip_clr.clicked.connect(self._adb_clear_clipboard)
+        fcl.addWidget(self.lbl_files_clip, 1)
+        fcl.addWidget(btn_paste)
+        fcl.addWidget(btn_clip_clr)
+        l1.addWidget(self.files_clip_bar)
+
+        # ZArchiver-style Action Bar
+        arow = QHBoxLayout()
+        arow.setSpacing(6)
+        for label, fn in (
+            ("+ Folder", self._adb_new_folder),
+            ("+ Write File", self._adb_write_file),
+            ("Upload", self._adb_upload_files),
+            ("Copy", self._adb_copy_selected),
+            ("Cut", self._adb_cut_selected),
+            ("Rename", self._adb_rename_selected),
+            ("Download", self._adb_download_selected),
+            ("Delete", self._adb_delete_selected),
+            ("Select All", self._adb_select_all),
+        ):
+            ab = GlowButton(label, glow_color="#EF4444" if label == "Delete" else "#1ED484")
+            ab.setObjectName("SmallChipBtn")
+            ab.clicked.connect(fn)
+            arow.addWidget(ab)
+        arow.addStretch(1)
+        l1.addLayout(arow)
+
+        self.files_list = QListWidget()
+        self.files_list.setMinimumHeight(340)
+        self.files_list.setSpacing(4)
+        self.files_list.setStyleSheet(
+            "QListWidget { background-color: #0B120F; border: 1px solid #1F3029; border-radius: 16px; padding: 8px; }"
+            "QListWidget::item { color: #F2F7F4; padding: 7px 10px; border-radius: 10px; font-weight: 700; }"
+            "QListWidget::item:selected { background-color: #123022; color: #7CE8B7; }"
+        )
+        self.files_list.itemDoubleClicked.connect(self._on_adb_file_double_clicked)
+        l1.addWidget(self.files_list, 1)
+
+        self.lbl_files_status = QLabel("Connect phone in Recovery ADB or USB Debugging to browse files.")
+        self.lbl_files_status.setStyleSheet("color: #9BB0A5; font-size: 11px; font-weight: 600;")
+        l1.addWidget(self.lbl_files_status)
+
+        lay.addWidget(c1, 1)
         return self._make_scroll(w)
 
     # ---------------- TOOLS TAB ----------------
@@ -3220,6 +3920,329 @@ class LeafFlasherMainWindow(QMainWindow):
         lay.addStretch(1)
         return self._make_scroll(w)
 
+    # ---------------- ADB FILE MANAGER HANDLERS ----------------
+    def _refresh_adb_files(self, path: Optional[str] = None):
+        target = (path if path is not None else self.adb_dir).strip() or "/"
+        target = "/" if target == "/" else target.rstrip("/")
+        self.adb_dir = target
+        self.files_path_input.setText(target)
+        self.lbl_files_status.setText(f"Loading {target}…")
+
+        def run():
+            ok, entries, err = adb_list_dir(target)
+            self.signals.files_loaded.emit(ok, entries, err)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _on_adb_files_loaded(self, ok: bool, entries: list, err: str):
+        self.files_list.clear()
+        if not ok:
+            self.adb_entries = []
+            self.lbl_files_status.setText(f"✗ {err or 'Unable to list directory'}")
+            return
+        self.adb_entries = entries
+        for ent in entries:
+            is_dir = bool(ent["is_dir"])
+            sz_txt = "Folder" if is_dir else format_bytes(int(ent["size"]))
+            prefix = "📁" if is_dir else "📄"
+            it = QListWidgetItem(f"{prefix}  {ent['name']}   ({sz_txt})")
+            it.setData(Qt.UserRole, ent)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Unchecked)
+            self.files_list.addItem(it)
+        self.lbl_files_status.setText(f"{len(entries)} item(s) in {self.adb_dir}")
+
+    def _on_adb_files_op_done(self, ok: bool, msg: str):
+        self._show_workspace_banner(ok, msg)
+        self.signals.log.emit(("✓ " if ok else "✗ ") + msg)
+        if ok and self.adb_clipboard and self.adb_clipboard[0] == "cut" and "Moved" in msg:
+            self._adb_clear_clipboard()
+        self._refresh_adb_files(self.adb_dir)
+
+    def _adb_selected_entries(self) -> List[dict]:
+        out = []
+        for idx in range(self.files_list.count()):
+            it = self.files_list.item(idx)
+            if it.checkState() == Qt.Checked or it.isSelected():
+                out.append(it.data(Qt.UserRole))
+        return out
+
+    def _adb_navigate_up(self):
+        if self.adb_dir == "/":
+            return
+        parent = self.adb_dir.rsplit("/", 1)[0] or "/"
+        self._refresh_adb_files(parent)
+
+    def _on_adb_file_double_clicked(self, item: QListWidgetItem):
+        ent = item.data(Qt.UserRole)
+        if ent and ent.get("is_dir"):
+            self._refresh_adb_files(str(ent["full_path"]))
+
+    def _adb_select_all(self):
+        for idx in range(self.files_list.count()):
+            self.files_list.item(idx).setCheckState(Qt.Checked)
+
+    def _adb_copy_selected(self):
+        sel = self._adb_selected_entries()
+        if not sel:
+            return
+        self.adb_clipboard = ("copy", [str(e["full_path"]) for e in sel])
+        self.lbl_files_clip.setText(f"Copy {len(sel)} item(s) — open target folder and click Paste Here")
+        self.files_clip_bar.setVisible(True)
+
+    def _adb_cut_selected(self):
+        sel = self._adb_selected_entries()
+        if not sel:
+            return
+        self.adb_clipboard = ("cut", [str(e["full_path"]) for e in sel])
+        self.lbl_files_clip.setText(f"Move {len(sel)} item(s) — open target folder and click Paste Here")
+        self.files_clip_bar.setVisible(True)
+
+    def _adb_clear_clipboard(self):
+        self.adb_clipboard = None
+        self.files_clip_bar.setVisible(False)
+
+    def _adb_paste_here(self):
+        if not self.adb_clipboard:
+            return
+        op, paths = self.adb_clipboard
+        dest = self.adb_dir
+
+        def run():
+            ok_cnt = 0
+            last_err = ""
+            for p in paths:
+                ok, msg = adb_copy(p, dest) if op == "copy" else adb_move(p, dest)
+                if ok:
+                    ok_cnt += 1
+                else:
+                    last_err = msg
+            verb = "Copied" if op == "copy" else "Moved"
+            if ok_cnt == len(paths):
+                self.signals.files_op_done.emit(True, f"{verb} {ok_cnt} item(s) to {dest}")
+            else:
+                self.signals.files_op_done.emit(False, last_err or f"{verb} {ok_cnt}/{len(paths)} item(s)")
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _adb_new_folder(self):
+        name, ok = QInputDialog.getText(self, "New Folder", "Folder name:")
+        if not ok or not name.strip():
+            return
+        clean = name.strip().replace("/", "")
+        target = f"/{clean}" if self.adb_dir == "/" else f"{self.adb_dir}/{clean}"
+
+        def run():
+            res_ok, msg = adb_mkdir(target)
+            self.signals.files_op_done.emit(res_ok, f"Created {clean}" if res_ok else msg)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _adb_write_file(self):
+        name, ok = QInputDialog.getText(self, "Write New File", "Filename (e.g. notes.txt):")
+        if not ok or not name.strip():
+            return
+        content, ok2 = QInputDialog.getMultiLineText(self, "Write File", f"Contents for {name.strip()}:")
+        if not ok2:
+            return
+        clean = name.strip().replace("/", "")
+        remote = f"/{clean}" if self.adb_dir == "/" else f"{self.adb_dir}/{clean}"
+
+        def run():
+            fd, tmp_p = tempfile.mkstemp(prefix="leaf_adb_write_")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(content)
+                res_ok, msg = adb_push_file(tmp_p, remote)
+                self.signals.files_op_done.emit(res_ok, f"Saved {clean}" if res_ok else msg)
+            finally:
+                try:
+                    os.remove(tmp_p)
+                except Exception:
+                    pass
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _adb_rename_selected(self):
+        sel = self._adb_selected_entries()
+        if not sel:
+            return
+        ent = sel[0]
+        new_name, ok = QInputDialog.getText(self, "Rename", "New name:", text=str(ent["name"]))
+        if not ok or not new_name.strip():
+            return
+        clean = new_name.strip().replace("/", "")
+        new_path = f"/{clean}" if self.adb_dir == "/" else f"{self.adb_dir}/{clean}"
+
+        def run():
+            res_ok, msg = adb_rename(str(ent["full_path"]), new_path)
+            self.signals.files_op_done.emit(res_ok, f"Renamed to {clean}" if res_ok else msg)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _adb_delete_selected(self):
+        sel = self._adb_selected_entries()
+        if not sel:
+            return
+        paths = [str(e["full_path"]) for e in sel]
+        if not show_confirm_popup(
+            self,
+            f"Delete {len(paths)} item(s)?",
+            "\n".join(paths[:8]),
+            "Delete",
+            "Cancel",
+            caution=True,
+        ):
+            return
+
+        def run():
+            res_ok, msg = adb_delete(paths)
+            self.signals.files_op_done.emit(res_ok, f"Deleted {len(paths)} item(s)" if res_ok else msg)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _adb_upload_files(self):
+        files, _ = QFileDialog.getOpenFileNames(self, "Upload Files to Device", "", "All Files (*.*)")
+        if not files:
+            return
+        dest = self.adb_dir
+
+        def run():
+            ok_cnt = 0
+            last_err = ""
+            for fp in files:
+                remote = f"/{os.path.basename(fp)}" if dest == "/" else f"{dest}/{os.path.basename(fp)}"
+                res_ok, msg = adb_push_file(fp, remote)
+                if res_ok:
+                    ok_cnt += 1
+                else:
+                    last_err = msg
+            self.signals.files_op_done.emit(ok_cnt == len(files), f"Uploaded {ok_cnt} file(s)" if ok_cnt == len(files) else last_err)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _adb_download_selected(self):
+        sel = [e for e in self._adb_selected_entries() if not e.get("is_dir")]
+        if not sel:
+            return
+        ent = sel[0]
+        save_to, _ = QFileDialog.getSaveFileName(self, "Download File", str(ent["name"]), "All Files (*.*)")
+        if not save_to:
+            return
+
+        def run():
+            res_ok, msg = adb_pull_file(str(ent["full_path"]), save_to)
+            self.signals.files_op_done.emit(res_ok, f"Downloaded {ent['name']}" if res_ok else msg)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    # ---------------- ADB FILES TAB (ZArchiver-Style Explorer) ----------------
+    def _build_files_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setSpacing(12)
+        lay.setContentsMargins(0, 0, 6, 0)
+
+        c1 = OneUiBubbleFrame("OneUiCard")
+        l1 = QVBoxLayout(c1)
+        l1.setContentsMargins(18, 16, 18, 16)
+        l1.setSpacing(10)
+
+        hdr = QHBoxLayout()
+        lbl_t = QLabel("Device File Manager (ADB / Recovery)")
+        lbl_t.setStyleSheet("font-size: 16px; font-weight: 800; color: #F2F7F4;")
+        hdr.addWidget(lbl_t, 1)
+        btn_up = GlowButton("Up")
+        btn_up.setObjectName("SmallChipBtn")
+        btn_up.clicked.connect(self._adb_navigate_up)
+        btn_ref = GlowButton("Refresh", glow_color="#1ED484")
+        btn_ref.setObjectName("SmallChipBtn")
+        btn_ref.clicked.connect(lambda: self._refresh_adb_files(self.files_path_input.text()))
+        hdr.addWidget(btn_up)
+        hdr.addWidget(btn_ref)
+        l1.addLayout(hdr)
+
+        # Quick storage chips
+        qrow = QHBoxLayout()
+        qrow.setSpacing(6)
+        for qp in ("/sdcard", "/sdcard/Download", "/", "/tmp", "/data/local/tmp"):
+            qb = GlowButton(qp)
+            qb.setObjectName("SmallChipBtn")
+            qb.clicked.connect(lambda _, p=qp: self._refresh_adb_files(p))
+            qrow.addWidget(qb)
+        qrow.addStretch(1)
+        l1.addLayout(qrow)
+
+        # Path bar
+        prow = QHBoxLayout()
+        prow.setSpacing(8)
+        self.files_path_input = QLineEdit("/sdcard")
+        self.files_path_input.returnPressed.connect(lambda: self._refresh_adb_files(self.files_path_input.text()))
+        btn_go = GlowButton("Go", glow_color="#1ED484")
+        btn_go.setObjectName("SmallChipBtn")
+        btn_go.clicked.connect(lambda: self._refresh_adb_files(self.files_path_input.text()))
+        prow.addWidget(self.files_path_input, 1)
+        prow.addWidget(btn_go)
+        l1.addLayout(prow)
+
+        # Sticky ZArchiver-style Clipboard Banner
+        self.files_clip_bar = OneUiBubbleFrame("StatusCardGreen")
+        self.files_clip_bar.setVisible(False)
+        fcl = QHBoxLayout(self.files_clip_bar)
+        fcl.setContentsMargins(12, 8, 12, 8)
+        fcl.setSpacing(8)
+        self.lbl_files_clip = QLabel("")
+        self.lbl_files_clip.setStyleSheet("color: #F2F7F4; font-size: 12px; font-weight: 800; background: transparent; border: none;")
+        btn_paste = GlowButton("Paste Here", glow_color="#1ED484")
+        btn_paste.setObjectName("PillPrimary")
+        btn_paste.clicked.connect(self._adb_paste_here)
+        btn_clip_clr = GlowButton("Clear")
+        btn_clip_clr.setObjectName("SmallChipBtn")
+        btn_clip_clr.clicked.connect(self._adb_clear_clipboard)
+        fcl.addWidget(self.lbl_files_clip, 1)
+        fcl.addWidget(btn_paste)
+        fcl.addWidget(btn_clip_clr)
+        l1.addWidget(self.files_clip_bar)
+
+        # ZArchiver-style Action Bar
+        arow = QHBoxLayout()
+        arow.setSpacing(6)
+        for label, fn in (
+            ("+ Folder", self._adb_new_folder),
+            ("+ Write File", self._adb_write_file),
+            ("Upload", self._adb_upload_files),
+            ("Copy", self._adb_copy_selected),
+            ("Cut", self._adb_cut_selected),
+            ("Rename", self._adb_rename_selected),
+            ("Download", self._adb_download_selected),
+            ("Delete", self._adb_delete_selected),
+            ("Select All", self._adb_select_all),
+        ):
+            ab = GlowButton(label, glow_color="#EF4444" if label == "Delete" else "#1ED484")
+            ab.setObjectName("SmallChipBtn")
+            ab.clicked.connect(fn)
+            arow.addWidget(ab)
+        arow.addStretch(1)
+        l1.addLayout(arow)
+
+        self.files_list = QListWidget()
+        self.files_list.setMinimumHeight(340)
+        self.files_list.setSpacing(4)
+        self.files_list.setStyleSheet(
+            "QListWidget { background-color: #0B120F; border: 1px solid #1F3029; border-radius: 16px; padding: 8px; }"
+            "QListWidget::item { color: #F2F7F4; padding: 7px 10px; border-radius: 10px; font-weight: 700; }"
+            "QListWidget::item:selected { background-color: #123022; color: #7CE8B7; }"
+        )
+        self.files_list.itemDoubleClicked.connect(self._on_adb_file_double_clicked)
+        l1.addWidget(self.files_list, 1)
+
+        self.lbl_files_status = QLabel("Connect phone in Recovery ADB or USB Debugging to browse files.")
+        self.lbl_files_status.setStyleSheet("color: #9BB0A5; font-size: 11px; font-weight: 600;")
+        l1.addWidget(self.lbl_files_status)
+
+        lay.addWidget(c1, 1)
+        return self._make_scroll(w)
+
     # ---------------- SIGNALS & LOGIC ----------------
     def _connect_signals(self):
         self.signals.log.connect(self._append_log)
@@ -3234,6 +4257,8 @@ class LeafFlasherMainWindow(QMainWindow):
         self.signals.task_finished.connect(self._on_task_finished)
         self.signals.cmd_line.connect(self._on_cmd_line)
         self.signals.cmd_status.connect(self._on_cmd_status)
+        self.signals.files_loaded.connect(self._on_adb_files_loaded)
+        self.signals.files_op_done.connect(self._on_adb_files_op_done)
 
     def _copy_log_to_clipboard(self):
         QApplication.clipboard().setText(self.log_box.toPlainText())
@@ -3450,8 +4475,15 @@ class LeafFlasherMainWindow(QMainWindow):
             btn.setProperty("selected", cur_slot == s_name)
             btn.update()
         if not getattr(self, "ui_locked", False):
-            can_flash = (len(self.rom_items) > 0 and self.wizard_step == 4 and self.current_mode.is_fastboot and not self.busy_usb)
+            can_flash = (len(self.rom_items) > 0 and (self.wizard_step == 4 or (self.use_provided_script and bool(self.script_caps.get("hides_four_way_wizard")))) and self.current_mode.is_fastboot and not self.busy_usb)
             self.btn_start_flash.setEnabled(can_flash)
+        adb_files_ok = mode in (DeviceMode.ADB, DeviceMode.ADB_RECOVERY)
+        if len(self.nav_btns) > 4:
+            self.nav_btns[4].setVisible(adb_files_ok)
+            if not adb_files_ok and self.stack.currentIndex() == 4:
+                self._switch_tab(0)
+            elif adb_files_ok and not self.adb_entries and hasattr(self, "files_list"):
+                self._refresh_adb_files()
 
     def _pick_rom_zip(self):
         p, _ = QFileDialog.getOpenFileName(
@@ -3565,6 +4597,50 @@ class LeafFlasherMainWindow(QMainWindow):
             self.btn_rom_files.update()
         self._set_ui_busy(False)
         self.signals.log.emit(f"✓ Indexed {count} verified partition images in {folder}")
+
+        # Detect any developer .bat / .sh flashing script inside the loaded ROM directory
+        self.detected_script_path = ""
+        self.script_steps = []
+        self.script_caps = {}
+        self.use_provided_script = False
+        script_path = detect_rom_script(folder)
+        if script_path and os.path.isfile(script_path):
+            try:
+                with open(script_path, encoding="utf-8", errors="ignore") as sf:
+                    raw_script = sf.read()
+                parsed_steps, caps = parse_rom_script(raw_script)
+                has_real = any(st.action in ("flash", "delete_logical", "create_logical") for st in parsed_steps)
+                if has_real:
+                    self.detected_script_path = script_path
+                    self.script_steps = parsed_steps
+                    self.script_caps = caps
+                    sname = os.path.basename(script_path)
+                    use_script = show_confirm_popup(
+                        self,
+                        "Flashing Script Detected",
+                        f"Found \"{sname}\" ({len(parsed_steps)} steps) in this package.\n\nDo you want to flash using this provided script, or configure options manually with Leaf Flasher's Built-in 4-Way Wizard?",
+                        "Use Provided Script",
+                        "Built-in 4-Way",
+                    )
+                    self._set_use_provided_script(use_script)
+                    return
+            except Exception:
+                pass
+        self._set_use_provided_script(False)
+
+    def _set_use_provided_script(self, enabled: bool):
+        self.use_provided_script = bool(enabled and self.script_steps)
+        hide_wiz = self.use_provided_script and bool(self.script_caps.get("hides_four_way_wizard"))
+        self.wiz_body_wrap.setVisible(not hide_wiz)
+        self.script_ready_card.setVisible(hide_wiz)
+        if hide_wiz:
+            sname = os.path.basename(self.detected_script_path)
+            mode_note = " • Direct FastbootD" if self.script_caps.get("prefers_direct_fastbootd") else ""
+            self.lbl_script_ready_sub.setText(
+                f"{sname} ({len(self.script_steps)} steps{mode_note}) handles slot & data wipe automatically."
+            )
+            self.wizard_step = 4
+        self._refresh_wizard_ui()
 
     def _show_rom_files_dialog(self):
         dlg = QDialog(self)
@@ -4159,17 +5235,27 @@ class LeafFlasherMainWindow(QMainWindow):
                     self.signals.flash_progress.emit(i, t, lbl, d, tot, tstate["ema"])
 
             try:
-                execute_rom_flash(
-                    self.rom_items,
-                    self.plan_opts,
-                    log_cb=lambda m: self.signals.log.emit(m),
-                    progress_cb=_emit_prog,
-                    pause_flag=lambda: self.is_paused,
-                    cancel_flag=lambda: self.is_cancelled,
-                    proc_holder=self._active_proc,
-                    status_cb=lambda m, inf: self.signals.status_changed.emit(m, inf),
-                    failure_info_out=diag_out,
-                )
+                if self.use_provided_script and self.script_steps:
+                    execute_parsed_script(
+                        self.script_steps,
+                        self.rom_items,
+                        log_cb=lambda m: self.signals.log.emit(m),
+                        progress_cb=lambda ov, st_p, lbl: self.signals.flash_progress.emit(ov, 100, lbl, st_p, 100, 0.0),
+                        cancel_flag=lambda: self.is_cancelled,
+                        proc_holder=self._active_proc,
+                    )
+                else:
+                    execute_rom_flash(
+                        self.rom_items,
+                        self.plan_opts,
+                        log_cb=lambda m: self.signals.log.emit(m),
+                        progress_cb=_emit_prog,
+                        pause_flag=lambda: self.is_paused,
+                        cancel_flag=lambda: self.is_cancelled,
+                        proc_holder=self._active_proc,
+                        status_cb=lambda m, inf: self.signals.status_changed.emit(m, inf),
+                        failure_info_out=diag_out,
+                    )
                 self.last_failure_diag = {}
                 self.signals.task_finished.emit("rom_flash", True, "ROM Flashing completed!")
             except Exception as e:

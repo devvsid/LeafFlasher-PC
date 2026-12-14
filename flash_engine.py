@@ -1,4 +1,6 @@
 import os
+import re
+import shlex
 import struct
 import time
 from dataclasses import dataclass, field
@@ -725,3 +727,397 @@ def execute_rom_flash(
     else:
         log_cb("↻ Rebooting phone to Recovery…")
         fastboot_command(["reboot", "recovery"], timeout=10.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+
+
+@dataclass
+class ScriptStep:
+    action: str  # flash, erase, delete_logical, create_logical, resize_logical, wipe_super, set_active, reboot_fastboot, reboot_bootloader, reboot_recovery, reboot, wipe
+    partition: str = ""
+    file_name: str = ""
+    size_arg: str = "0"
+    slot: str = ""
+    raw_line: str = ""
+    phase: str = "bootloader"  # bootloader, fastbootd, final
+
+
+def detect_rom_script(folder_path: str) -> Optional[str]:
+    """Finds the primary .bat / .cmd / .sh flashing script inside an unpacked ROM directory."""
+    candidates: List[str] = []
+    for root, _, files in os.walk(folder_path):
+        for f in files:
+            low = f.lower()
+            if low.endswith((".bat", ".cmd", ".sh")):
+                candidates.append(os.path.join(root, f))
+    if not candidates:
+        return None
+    for priority in ("flash_all.bat", "flash_all.sh", "install.bat", "flash.bat", "flash.sh"):
+        for c in candidates:
+            if os.path.basename(c).lower() == priority:
+                return c
+    for c in candidates:
+        b = os.path.basename(c).lower()
+        if "flash" in b or "install" in b:
+            return c
+    return candidates[0]
+
+
+def parse_rom_script(script_text: str) -> Tuple[List[ScriptStep], Dict[str, bool]]:
+    """Parses Windows .bat/.cmd and Linux/Termux .sh ROM scripts into ordered ScriptStep items."""
+    lines = script_text.splitlines()
+    variables: Dict[str, str] = {}
+
+    def _sub(s: str) -> str:
+        for k, v in variables.items():
+            s = s.replace(f"${{{k}}}", v).replace(f"${k}", v).replace(f"%{k}%", v).replace(f"!{k}!", v)
+        return s
+
+    re_bash_var = re.compile(r'^([a-zA-Z_][a-zA-Z0-9_]*)=["\']?(.*?)["\']?$')
+    re_bat_qvar = re.compile(r'^set\s+"([a-zA-Z_][a-zA-Z0-9_]*)=(.*)"\s*$', re.IGNORECASE)
+    re_bat_var = re.compile(r'^set\s+([a-zA-Z_][a-zA-Z0-9_]*)=(.*)$', re.IGNORECASE)
+
+    for raw in lines:
+        t = raw.strip()
+        if not t or t.startswith(("#", "::")) or t.lower().startswith("rem"):
+            continue
+        m_bash = re_bash_var.match(t)
+        if m_bash and not t.startswith(("export ", "if ")):
+            k, v = m_bash.group(1), _sub(m_bash.group(2))
+            if not v.startswith(("!", "%")):
+                variables[k] = v
+            continue
+        m_bq = re_bat_qvar.match(t)
+        if m_bq:
+            k, v = m_bq.group(1), _sub(m_bq.group(2).strip())
+            if v and v.lower() != "!v!":
+                variables[k] = v
+            continue
+        m_b = re_bat_var.match(t)
+        if m_b:
+            k, v = m_b.group(1), _sub(m_b.group(2).strip().strip('"'))
+            if v and v.lower() != "!v!":
+                variables[k] = v
+            continue
+
+    variables.setdefault("OTH", "a")
+    variables.setdefault("CUR", "b")
+
+    re_bash_single = re.compile(r'for\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+in\s+([^;]+);\s*do\s+(.*?)(?:;\s*done|$)')
+    re_bash_multi = re.compile(r'for\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+in\s+([^;]+);\s*do\s*$')
+    re_bat_single = re.compile(r'for\s+%%([a-zA-Z0-9_]+)\s+in\s+\((.*?)\)\s+do\s+(.*)', re.IGNORECASE)
+    re_bat_multi = re.compile(r'for\s+%%([a-zA-Z0-9_]+)\s+in\s+\((.*?)\)\s+do\s*\(\s*$', re.IGNORECASE)
+
+    def _resolve_items(raw_list: str) -> List[str]:
+        sub = _sub(raw_list.strip())
+        if sub.startswith("$"):
+            vn = sub.lstrip("$").strip("{}")
+            sub = variables.get(vn, "")
+        return [x for x in sub.replace(",", " ").split() if x.strip()]
+
+    expanded: List[str] = []
+    in_fn = False
+    i = 0
+    while i < len(lines):
+        t = lines[i].strip()
+        i += 1
+        if not t:
+            continue
+        if "() {" in t or t.endswith("()"):
+            in_fn = True
+            continue
+        if in_fn:
+            if t == "}":
+                in_fn = False
+            continue
+        if t.lower().startswith("for /f"):
+            if t.endswith("("):
+                while i < len(lines) and lines[i].strip() != ")":
+                    i += 1
+                i += 1
+            continue
+        m_bm = re_bat_multi.match(t)
+        if m_bm:
+            ivar, items = m_bm.group(1), _resolve_items(m_bm.group(2))
+            block: List[str] = []
+            depth = 1
+            while i < len(lines) and depth > 0:
+                bl = lines[i].strip()
+                i += 1
+                if bl == ")":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                else:
+                    if bl.endswith("("):
+                        depth += 1
+                    block.append(bl)
+            for it in items:
+                for bl in block:
+                    expanded.append(bl.replace(f"%%{ivar}", it))
+            continue
+        m_bs = re_bat_single.match(t)
+        if m_bs:
+            ivar, items, body = m_bs.group(1), _resolve_items(m_bs.group(2)), m_bs.group(3).strip()
+            for it in items:
+                expanded.append(body.replace(f"%%{ivar}", it))
+            continue
+        m_shm = re_bash_multi.match(t)
+        if m_shm:
+            ivar, items = m_shm.group(1), _resolve_items(m_shm.group(2))
+            block = []
+            while i < len(lines):
+                bl = lines[i].strip()
+                i += 1
+                if bl == "done":
+                    break
+                block.append(bl)
+            for it in items:
+                for bl in block:
+                    expanded.append(bl.replace(f"${{{ivar}}}", it).replace(f"${ivar}", it))
+            continue
+        m_shs = re_bash_single.match(t)
+        if m_shs:
+            ivar, items, body = m_shs.group(1), _resolve_items(m_shs.group(2)), m_shs.group(3).strip()
+            for it in items:
+                expanded.append(body.replace(f"${{{ivar}}}", it).replace(f"${ivar}", it))
+            continue
+        expanded.append(t)
+
+    re_flash_fn = re.compile(r'FlashImage(?:Silent|Verbose)\s+["\']?([^"\'\s]+)["\']?\s+["\']?([^"\'\s]+)["\']?')
+    prefixes = (
+        "./platform-tools/fastboot", ".\\platform-tools\\fastboot",
+        "platform-tools/fastboot", "platform-tools\\fastboot",
+        "./termux-fastboot", "termux-fastboot", "./fastboot", ".\\fastboot",
+        "fastboot.exe", "fastboot", '"%fastboot%"', "%fastboot%",
+        '"!fb!"', "!fb!", '"%fb%"', "%fb%",
+        '"$fastboot_cmd"', "$fastboot_cmd", '"$fastboot"', "$fastboot", '"$fb"', "$fb",
+    )
+    verbs = {
+        "flash", "erase", "reboot", "reboot-fastboot", "reboot-bootloader",
+        "reboot-recovery", "wipe-super", "set_active", "--set-active",
+        "delete-logical-partition", "create-logical-partition", "resize-logical-partition", "-w"
+    }
+
+    steps: List[ScriptStep] = []
+    for raw_ln in expanded:
+        t = _sub(raw_ln.strip())
+        if not t or "%%" in t:
+            continue
+        m_fn = re_flash_fn.search(t)
+        if m_fn:
+            part, img = m_fn.group(1), m_fn.group(2)
+            if part.lower() in ("preloader_a", "preloader_b"):
+                part = "preloader"
+            steps.append(ScriptStep("flash", partition=part, file_name=os.path.basename(img), raw_line=t))
+            continue
+        if t.lower() in ("rebootfastbootd", "rebootfastbootd()"):
+            steps.append(ScriptStep("reboot_fastboot", raw_line=t))
+            continue
+        low = t.lower()
+        if low.startswith(("#", "::", "rem", "@rem", "@echo", "echo.", "echo ", "pause", "cls", "clear", "title ", "color ", "if ", "goto ", ":", "exit", "set ", "setlocal", "endlocal", "cd ", "pkg ", "apt ", "git ", "chmod ", "read ", "cat ")) or low == "echo":
+            continue
+        if "fastboot devices" in low or "getvar max-download-size" in low:
+            continue
+        clean = re.sub(r'\s*\d*>>?\s*("[^"]*"|\'[^\']*\'|\S+)', " ", t.replace("2>&1", " "))
+        if "|" in clean:
+            clean = clean.split("|", 1)[0]
+        clean = clean.lstrip("@").strip()
+        clow = clean.lower()
+        matched = False
+        for px in prefixes:
+            if clow.startswith(px):
+                clean = clean[len(px):].strip()
+                matched = True
+                break
+        if not matched:
+            if clean.startswith('"'):
+                q_end = clean.find('"', 1)
+                first_tok_end = (q_end + 1) if q_end > 0 else -1
+            else:
+                sp = clean.find(" ")
+                first_tok_end = sp if sp > 0 else len(clean)
+            if first_tok_end > 0 and "fastboot" in clow[:first_tok_end]:
+                clean = clean[first_tok_end:].strip()
+                matched = True
+        if not matched and not any(clow.startswith(v) for v in verbs):
+            continue
+        try:
+            toks = shlex.split(clean, posix=False)
+        except Exception:
+            toks = clean.split()
+        toks = [x.strip('"\'') for x in toks if x.strip()]
+        if not toks:
+            continue
+        verb_idx = -1
+        verb = ""
+        for idx_t, tok in enumerate(toks):
+            tl = tok.lower()
+            if tl in verbs or tl.startswith("--set-active="):
+                verb_idx = idx_t
+                if tl.startswith("--set-active="):
+                    verb = "--set-active"
+                    slot_opt = tok.split("=", 1)[1].strip()
+                else:
+                    verb = tl
+                break
+        if verb_idx < 0:
+            continue
+        slot_opt = ""
+        args: List[str] = []
+        j = 0
+        while j < len(toks):
+            if j == verb_idx:
+                j += 1
+                continue
+            tk = toks[j]
+            if tk.startswith("--set-active="):
+                slot_opt = tk.split("=", 1)[1].strip()
+            elif tk in ("-s", "-S", "--slot") and j + 1 < len(toks):
+                if tk == "--slot":
+                    slot_opt = toks[j + 1].strip()
+                j += 1
+            elif tk not in ("--disable-verity", "--disable-verification", "-u", "--skip-secondary", "%*", "%1", "%2"):
+                args.append(tk)
+            j += 1
+        if verb == "flash" and args:
+            part = args[0]
+            fn = os.path.basename((args[1] if len(args) > 1 else "").replace("\\", "/"))
+            steps.append(ScriptStep("flash", partition=part, file_name=fn, raw_line=t))
+        elif verb == "erase" and args:
+            steps.append(ScriptStep("erase", partition=args[0], raw_line=t))
+        elif verb == "wipe-super":
+            fn = os.path.basename((args[0] if args else "super_empty.img").replace("\\", "/"))
+            steps.append(ScriptStep("wipe_super", partition="super", file_name=fn, raw_line=t))
+        elif verb == "-w":
+            steps.append(ScriptStep("wipe", raw_line=t))
+        elif verb in ("reboot-fastboot", "reboot") and (verb == "reboot-fastboot" or (args and args[0].lower() in ("fastboot", "fastbootd"))):
+            steps.append(ScriptStep("reboot_fastboot", raw_line=t))
+        elif verb in ("reboot-bootloader", "reboot") and (verb == "reboot-bootloader" or (args and args[0].lower() == "bootloader")):
+            steps.append(ScriptStep("reboot_bootloader", raw_line=t))
+        elif verb in ("reboot-recovery", "reboot") and (verb == "reboot-recovery" or (args and args[0].lower() == "recovery")):
+            steps.append(ScriptStep("reboot_recovery", raw_line=t))
+        elif verb == "reboot":
+            steps.append(ScriptStep("reboot", raw_line=t))
+        elif verb in ("set_active", "--set-active"):
+            steps.append(ScriptStep("set_active", slot=(args[0] if args else slot_opt or "a"), raw_line=t))
+        elif verb == "delete-logical-partition" and args:
+            steps.append(ScriptStep("delete_logical", partition=args[0], raw_line=t))
+        elif verb == "create-logical-partition" and args:
+            steps.append(ScriptStep("create_logical", partition=args[0], size_arg=(args[1] if len(args) > 1 else "0"), raw_line=t))
+        elif verb == "resize-logical-partition" and args:
+            steps.append(ScriptStep("resize_logical", partition=args[0], size_arg=(args[1] if len(args) > 1 else "0"), raw_line=t))
+
+    reboot_fb_idx = next((idx_s for idx_s, st in enumerate(steps) if st.action == "reboot_fastboot"), -1)
+    for idx_s, st in enumerate(steps):
+        if st.action in ("reboot", "wipe") or (st.action == "erase" and st.partition.lower() in ("userdata", "metadata", "cache")):
+            st.phase = "final"
+        elif st.action in ("delete_logical", "create_logical", "resize_logical", "wipe_super", "reboot_fastboot"):
+            st.phase = "fastbootd"
+        elif reboot_fb_idx >= 0:
+            st.phase = "fastbootd" if idx_s >= reboot_fb_idx else "bootloader"
+        else:
+            st.phase = "fastbootd" if normalize_stem(st.partition) in LOGICAL_PARTITIONS else "bootloader"
+
+    has_slot = any(st.action == "set_active" or st.partition.lower().endswith(("_a", "_b")) for st in steps) or ("--set-active" in script_text.lower() or "set_active" in script_text.lower())
+    has_format = any(st.action == "wipe" or (st.action == "erase" and st.partition.lower() in ("userdata", "metadata")) for st in steps) or ("format_data" in script_text.lower())
+    prefers_fd = any(st.phase == "fastbootd" for st in steps) and not any(st.action == "flash" and st.phase == "bootloader" for st in steps)
+    caps = {
+        "has_slot_selection": has_slot,
+        "has_format_command": has_format,
+        "prefers_direct_fastbootd": prefers_fd,
+        "hides_four_way_wizard": has_slot and has_format,
+    }
+    return steps, caps
+
+
+def execute_parsed_script(
+    steps: List[ScriptStep],
+    items: List[RomPartitionItem],
+    log_cb: Callable[[str], None],
+    progress_cb: Callable[[int, int, str], None],
+    cancel_flag: Callable[[], bool],
+    proc_holder: Optional[list] = None,
+):
+    """Executes parsed .bat/.sh script steps faithfully, preserving exact sequence and FastbootD behavior."""
+    by_name: Dict[str, RomPartitionItem] = {}
+    for it in items:
+        by_name[os.path.basename(it.file_path).lower()] = it
+        by_name[it.stem.lower()] = it
+
+    info, _ = _wait_for_fastboot(expected_fastbootd=None, timeout_sec=35.0, log_cb=log_cb, cancel_flag=cancel_flag)
+    in_fastbootd = info.is_userspace
+    total = max(1, len(steps))
+
+    for idx, st in enumerate(steps):
+        if cancel_flag():
+            raise InterruptedError("Cancelled")
+        progress_cb(int((idx * 100) / total), 0, f"Step {idx + 1}/{total}: {st.action} {st.partition or st.slot}".strip())
+
+        if st.action in ("delete_logical", "create_logical", "resize_logical", "wipe_super") and not in_fastbootd:
+            log_cb("↻ Switching to FastbootD…")
+            fastboot_command(["reboot", "fastboot"], timeout=12.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+            time.sleep(2.0)
+            info, _ = _wait_for_fastboot(expected_fastbootd=True, timeout_sec=50.0, log_cb=log_cb, cancel_flag=cancel_flag)
+            in_fastbootd = info.is_userspace
+
+        if st.action == "reboot_fastboot":
+            if in_fastbootd:
+                log_cb("✓ Already in FastbootD")
+            else:
+                log_cb("↻ Rebooting to FastbootD…")
+                fastboot_command(["reboot", "fastboot"], timeout=12.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+                time.sleep(2.0)
+                info, _ = _wait_for_fastboot(expected_fastbootd=True, timeout_sec=50.0, log_cb=log_cb, cancel_flag=cancel_flag)
+                in_fastbootd = info.is_userspace
+        elif st.action == "reboot_bootloader":
+            log_cb("↻ Rebooting to Bootloader…")
+            fastboot_command(["reboot", "bootloader"], timeout=12.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+            time.sleep(2.0)
+            info, _ = _wait_for_fastboot(expected_fastbootd=False, timeout_sec=40.0, log_cb=log_cb, cancel_flag=cancel_flag)
+            in_fastbootd = info.is_userspace
+        elif st.action == "delete_logical":
+            fastboot_command(["delete-logical-partition", st.partition], timeout=12.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+            log_cb(f"• delete-logical-partition {st.partition}")
+        elif st.action == "create_logical":
+            ok, msg = fastboot_command(["create-logical-partition", st.partition, st.size_arg or "0"], timeout=12.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+            if not ok and "already exists" in msg.lower():
+                ok, msg = fastboot_command(["resize-logical-partition", st.partition, st.size_arg or "0"], timeout=12.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+            if not ok:
+                raise RuntimeError(f"create-logical-partition {st.partition} failed: {msg}")
+            log_cb(f"✓ create-logical-partition {st.partition}")
+        elif st.action == "resize_logical":
+            ok, msg = fastboot_command(["resize-logical-partition", st.partition, st.size_arg or "0"], timeout=12.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+            if not ok:
+                raise RuntimeError(f"resize-logical-partition {st.partition} failed: {msg}")
+        elif st.action == "wipe_super":
+            it = by_name.get(st.file_name.lower()) or by_name.get("super_empty")
+            if it:
+                ok, msg = fastboot_command(["wipe-super", it.file_path], timeout=35.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+                log_cb("✓ Super wiped" if ok else f"! wipe-super notice: {msg}")
+        elif st.action == "flash":
+            it = by_name.get(st.file_name.lower()) or by_name.get(normalize_stem(st.partition))
+            if not it:
+                log_cb(f"! Skipping {st.partition}: {st.file_name or st.partition} not found in folder")
+                continue
+            log_cb(f"▶ Flashing {st.partition} ({os.path.basename(it.file_path)})…")
+            ok, msg = fastboot_flash_file(
+                st.partition, it.file_path,
+                progress_cb=lambda s, tot: progress_cb(int((idx * 100) / total), int((s * 100) / max(1, tot)), f"Flashing {st.partition}…"),
+                proc_holder=proc_holder, cancel_flag=cancel_flag,
+            )
+            if not ok:
+                raise RuntimeError(f"Flashing {st.partition} failed: {msg}")
+            log_cb(f"✓ Flashed {st.partition}")
+        elif st.action == "erase":
+            ok, msg = fastboot_command(["erase", st.partition], timeout=45.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+            log_cb(f"• erase {st.partition} -> {'OK' if ok else msg}")
+        elif st.action == "wipe":
+            for p in ("userdata", "metadata", "cache"):
+                fastboot_command(["erase", p], timeout=45.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+        elif st.action == "set_active":
+            ok, msg = fastboot_command(["set_active", st.slot or "a"], timeout=12.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+            log_cb(f"✓ Active slot {st.slot.upper()} set" if ok else f"! set_active notice: {msg}")
+        elif st.action == "reboot_recovery":
+            fastboot_command(["reboot", "recovery"], timeout=10.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+        elif st.action == "reboot":
+            fastboot_command(["reboot"], timeout=10.0, proc_holder=proc_holder, cancel_flag=cancel_flag)
+    progress_cb(100, 100, "Script flashing completed!")

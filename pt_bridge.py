@@ -491,3 +491,119 @@ def adb_sideload_zip(
             progress_cb(total_size, total_size)
         return True, "ADB Sideload completed"
     return False, (out.splitlines()[-1] if out.strip() else f"adb sideload failed ({rc})")
+
+
+def _sh_quote(path: str) -> str:
+    return "'" + path.replace("'", "'\"'\"'") + "'"
+
+
+def adb_shell_checked(cmd: str, timeout: float = 15.0) -> Tuple[bool, str]:
+    marker = "__LEAF_RC:"
+    wrapped = f"({cmd}) 2>&1; echo {marker}$?"
+    rc, out = run_tool("adb", ["shell", wrapped], timeout=timeout)
+    if rc != 0 and marker not in out:
+        return False, out.strip() or f"adb shell failed ({rc})"
+    idx = out.rfind(marker)
+    if idx < 0:
+        return rc == 0, out.strip()
+    tail = out[idx + len(marker):].strip().splitlines()
+    code_str = tail[0].strip() if tail else ""
+    body = out[:idx].strip()
+    try:
+        exit_code = int(code_str)
+    except ValueError:
+        exit_code = rc
+    if exit_code == 0:
+        return True, body or "OK"
+    return False, body or f"Command exited with code {exit_code}"
+
+
+def _parse_ls_output(remote_dir: str, raw: str) -> List[Dict[str, object]]:
+    norm = "/" if remote_dir.strip() == "/" else remote_dir.rstrip("/")
+    entries: List[Dict[str, object]] = []
+    # Matches Toybox/BusyBox `ls -la` / `ls -laL` lines:
+    # drwxrwx--x 12 root sdcard_rw 4096 2026-01-01 12:00 Download
+    # lrwxrwxrwx  1 root root       11 2026-01-01 12:00 sdcard -> /storage/self/primary
+    for ln in raw.splitlines():
+        s = ln.strip()
+        if not s or s.startswith("total ") or s.startswith("ls:"):
+            continue
+        if len(s) < 10 or s[0] not in ("d", "-", "l", "c", "b", "p", "s"):
+            continue
+        is_dir = s[0] in ("d", "l")
+        parts = s.split(None, 8)
+        if len(parts) < 6:
+            continue
+        # Handle both `... YYYY-MM-DD HH:MM name` (8+ fields) and `... Mon DD HH:MM name` (9 fields)
+        size_val = 0
+        for tok in parts[1:6]:
+            if tok.isdigit():
+                size_val = int(tok)
+        # Find time token HH:MM or year before filename
+        name_part = ""
+        for idx, tok in enumerate(parts):
+            if ":" in tok and len(tok) <= 8 and idx + 1 < len(parts):
+                name_part = " ".join(parts[idx + 1:])
+                break
+        if not name_part:
+            name_part = parts[-1]
+        if " -> " in name_part and s[0] == "l":
+            name_part = name_part.split(" -> ", 1)[0].strip()
+        if not name_part or name_part in (".", ".."):
+            continue
+        full_path = f"/{name_part}" if norm == "/" else f"{norm}/{name_part}"
+        entries.append({
+            "name": name_part,
+            "full_path": full_path,
+            "is_dir": is_dir,
+            "size": 0 if is_dir else size_val,
+        })
+    entries.sort(key=lambda e: (not bool(e["is_dir"]), str(e["name"]).lower()))
+    return entries
+
+
+def adb_list_dir(remote_dir: str) -> Tuple[bool, List[Dict[str, object]], str]:
+    norm = "/" if not remote_dir.strip() or remote_dir.strip() == "/" else remote_dir.strip().rstrip("/")
+    ok, out = adb_shell_checked(f"ls -la {_sh_quote(norm)}", timeout=12.0)
+    if not ok:
+        return False, [], out
+    return True, _parse_ls_output(norm, out), ""
+
+
+def adb_copy(src_path: str, dest_dir: str) -> Tuple[bool, str]:
+    d = "/" if not dest_dir.strip() or dest_dir.strip() == "/" else dest_dir.strip().rstrip("/")
+    return adb_shell_checked(f"cp -rf {_sh_quote(src_path)} {_sh_quote(d)}/", timeout=45.0)
+
+
+def adb_move(src_path: str, dest_dir: str) -> Tuple[bool, str]:
+    d = "/" if not dest_dir.strip() or dest_dir.strip() == "/" else dest_dir.strip().rstrip("/")
+    return adb_shell_checked(f"mv -f {_sh_quote(src_path)} {_sh_quote(d)}/", timeout=45.0)
+
+
+def adb_rename(src_path: str, new_path: str) -> Tuple[bool, str]:
+    return adb_shell_checked(f"mv {_sh_quote(src_path)} {_sh_quote(new_path)}", timeout=15.0)
+
+
+def adb_delete(paths: List[str]) -> Tuple[bool, str]:
+    if not paths:
+        return True, "Nothing to delete"
+    args = " ".join(_sh_quote(p) for p in paths)
+    return adb_shell_checked(f"rm -rf {args}", timeout=25.0)
+
+
+def adb_mkdir(dir_path: str) -> Tuple[bool, str]:
+    return adb_shell_checked(f"mkdir -p {_sh_quote(dir_path)}", timeout=10.0)
+
+
+def adb_push_file(local_path: str, remote_path: str) -> Tuple[bool, str]:
+    rc, out = run_tool("adb", ["push", local_path, remote_path], timeout=300.0)
+    if rc == 0:
+        return True, out.strip() or f"Pushed {os.path.basename(local_path)}"
+    return False, out.strip() or f"adb push failed ({rc})"
+
+
+def adb_pull_file(remote_path: str, local_path: str) -> Tuple[bool, str]:
+    rc, out = run_tool("adb", ["pull", remote_path, local_path], timeout=300.0)
+    if rc == 0:
+        return True, out.strip() or f"Saved {os.path.basename(local_path)}"
+    return False, out.strip() or f"adb pull failed ({rc})"
