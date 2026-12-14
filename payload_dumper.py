@@ -504,7 +504,7 @@ def _extract_payload_from_seekable(
         out_path = os.path.join(output_dir, f"{part.name}.img")
         with written_lock:
             active_workers[part.name] = (0, max(1, part.size))
-        with open(src_path, "rb") as rf, open(out_path, "wb") as wf:
+        with open(src_path, "rb", buffering=4 * 1024 * 1024) as rf, open(out_path, "wb", buffering=4 * 1024 * 1024) as wf:
             if part.size > 0:
                 wf.truncate(part.size)
             last_report = 0.0
@@ -611,11 +611,11 @@ def extract_selected_partitions(
                 else:
                     tmp_payload = os.path.join(output_dir, ".tmp_payload.bin")
                     try:
-                        with zipfile.ZipFile(archive_path, "r") as zf, zf.open(payload_member, "r") as src, open(tmp_payload, "wb") as dst:
+                        with zipfile.ZipFile(archive_path, "r") as zf, zf.open(payload_member, "r") as src, open(tmp_payload, "wb", buffering=4 * 1024 * 1024) as dst:
                             while True:
                                 if cancel_flag and cancel_flag():
                                     raise InterruptedError("Cancelled")
-                                chunk = src.read(1024 * 1024)
+                                chunk = src.read(4 * 1024 * 1024)
                                 if not chunk:
                                     break
                                 dst.write(chunk)

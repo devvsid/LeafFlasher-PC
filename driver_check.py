@@ -81,29 +81,24 @@ def _looks_like_android_usb(desc: str, hwid_text: str, compat_text: str) -> Tupl
     return False, ""
 
 
-def check_usb_drivers() -> DriverReport:
-    """
-    Scan present USB PnP devices on Windows without spawning subprocesses.
-    Returns DriverReport(ok=False, ...) when an Android interface has Code 28
-    or no kernel driver bound.
-    """
+def _iter_present_usb_pnp_devices():
+    """Yield (desc, hwid, compat, service, prob_code) for present Windows USB PnP devices."""
     if sys.platform != "win32":
-        return DriverReport(ok=True, issue_type="ok", details="POSIX libusb/udev host")
-
+        return []
     try:
         setupapi = ctypes.windll.setupapi
         cfgmgr32 = ctypes.windll.cfgmgr32
-    except Exception as exc:
-        return DriverReport(ok=True, issue_type="ok", details=f"SetupAPI unavailable: {exc}")
+    except Exception:
+        return []
 
     DIGCF_PRESENT = 0x00000002
     DIGCF_ALLCLASSES = 0x00000004
     INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
     SPDRP_DEVICEDESC = 0x00000000
     SPDRP_HARDWAREID = 0x00000001
+    SPDRP_COMPATIBLEIDS = 0x00000002
     SPDRP_SERVICE = 0x00000004
     SPDRP_FRIENDLYNAME = 0x0000000C
-    SPDRP_COMPATIBLEIDS = 0x00000002
     DN_HAS_PROBLEM = 0x00000400
 
     class SP_DEVINFO_DATA(ctypes.Structure):
@@ -136,7 +131,7 @@ def check_usb_drivers() -> DriverReport:
 
     hdev = setupapi.SetupDiGetClassDevsW(None, "USB", None, DIGCF_PRESENT | DIGCF_ALLCLASSES)
     if not hdev or hdev == INVALID_HANDLE_VALUE:
-        return DriverReport(ok=True, issue_type="ok", details="No USB enumeration handle")
+        return []
 
     def _read_prop(dev_info, prop_id: int) -> str:
         req = wintypes.DWORD(0)
@@ -155,61 +150,105 @@ def check_usb_drivers() -> DriverReport:
         raw = ctypes.wstring_at(buf, max(0, (req.value // 2) - 1))
         return " | ".join(p for p in raw.split("\x00") if p).strip()
 
-    first_mtk: Optional[DriverReport] = None
-
+    rows = []
     try:
         idx = 0
         dev_info = SP_DEVINFO_DATA()
         dev_info.cbSize = ctypes.sizeof(SP_DEVINFO_DATA)
-
         while setupapi.SetupDiEnumDeviceInfo(hdev, idx, ctypes.byref(dev_info)):
             idx += 1
             desc = _read_prop(dev_info, SPDRP_FRIENDLYNAME) or _read_prop(dev_info, SPDRP_DEVICEDESC)
             hwid = _read_prop(dev_info, SPDRP_HARDWAREID)
             compat = _read_prop(dev_info, SPDRP_COMPATIBLEIDS)
             service = _read_prop(dev_info, SPDRP_SERVICE)
-
-            matched, kind = _looks_like_android_usb(desc, hwid, compat)
-            if not matched:
-                continue
-
             status = wintypes.ULONG(0)
             prob = wintypes.ULONG(0)
             cm_rc = cfgmgr32.CM_Get_DevNode_Status(ctypes.byref(status), ctypes.byref(prob), dev_info.DevInst, 0)
             has_problem = cm_rc == 0 and bool(status.value & DN_HAS_PROBLEM)
             prob_code = int(prob.value) if has_problem else 0
-
-            if kind == "mtk_preloader" and prob_code != 0:
-                if first_mtk is None:
-                    first_mtk = DriverReport(
-                        ok=False,
-                        issue_type="mtk_preloader",
-                        device_name=desc or "MediaTek Preloader USB",
-                        hardware_id=hwid.split(" | ")[0] if hwid else "",
-                        problem_code=prob_code,
-                        service_name=service,
-                        details="Device is in MediaTek Preloader mode rather than Fastboot/ADB.",
-                    )
-                continue
-
-            # Code 28 = CM_PROB_FAILED_INSTALL (no driver), or no WinUSB/usbccgp/android service bound
-            no_driver = prob_code in (28, 1, 18) or (not service and kind in ("fastboot", "adb"))
-            if no_driver:
-                primary_id = (hwid.split(" | ")[0] if hwid else "") or (compat.split(" | ")[0] if compat else "")
-                return DriverReport(
-                    ok=False,
-                    issue_type="missing_driver",
-                    device_name=desc or ("Android FastbootD / Bootloader" if kind == "fastboot" else "Android Device"),
-                    hardware_id=primary_id,
-                    problem_code=prob_code or 28,
-                    service_name=service,
-                    details=(
-                        f"{desc or 'Android USB'} has no Windows WinUSB driver "
-                        f"(PnP Code {prob_code or 28})."
-                    ),
-                )
+            rows.append((desc, hwid, compat, service, prob_code))
     finally:
         setupapi.SetupDiDestroyDeviceInfoList(hdev)
+    return rows
+
+
+def has_windows_android_usb_pnp() -> bool:
+    """Fast check whether Windows PnP sees any present Android / OEM USB interface."""
+    for desc, hwid, compat, _service, _prob in _iter_present_usb_pnp_devices():
+        matched, _kind = _looks_like_android_usb(desc, hwid, compat)
+        if matched:
+            return True
+    return False
+
+
+def find_windows_android_mtp_name() -> Optional[str]:
+    """Detect an Android phone in Windows File Transfer (MTP / WPD) mode via SetupAPI."""
+    for desc, hwid, compat, service, prob_code in _iter_present_usb_pnp_devices():
+        if prob_code != 0:
+            continue
+        desc_l = desc.lower()
+        hwid_l = hwid.lower()
+        compat_l = compat.lower()
+        svc_l = service.lower()
+        combined = f"{desc_l} {hwid_l} {compat_l} {svc_l}"
+        if any(x in combined for x in ("camera", "webcam", "fingerprint", "biometric", "sensor", "audio", "smartcard", "synaptics")):
+            continue
+        is_mtp = (
+            "class_06&subclass_01" in compat_l
+            or "class_06&subclass_01" in hwid_l
+            or "ms_comp_mtp" in hwid_l
+            or "ms_comp_mtp" in compat_l
+            or "wpdmtp" in svc_l
+            or "mtp usb" in desc_l
+        )
+        if is_mtp:
+            return desc.strip() or "Android File Transfer (MTP)"
+    return None
+
+
+def check_usb_drivers() -> DriverReport:
+    """
+    Scan present USB PnP devices on Windows without spawning subprocesses.
+    Returns DriverReport(ok=False, ...) when an Android interface has Code 28
+    or no kernel driver bound.
+    """
+    if sys.platform != "win32":
+        return DriverReport(ok=True, issue_type="ok", details="POSIX libusb/udev host")
+
+    first_mtk: Optional[DriverReport] = None
+    for desc, hwid, compat, service, prob_code in _iter_present_usb_pnp_devices():
+        matched, kind = _looks_like_android_usb(desc, hwid, compat)
+        if not matched:
+            continue
+        if kind == "mtk_preloader" and prob_code != 0:
+            if first_mtk is None:
+                first_mtk = DriverReport(
+                    ok=False,
+                    issue_type="mtk_preloader",
+                    device_name=desc or "MediaTek Preloader USB",
+                    hardware_id=hwid.split(" | ")[0] if hwid else "",
+                    problem_code=prob_code,
+                    service_name=service,
+                    details="Device is in MediaTek Preloader mode rather than Fastboot/ADB.",
+                )
+            continue
+
+        # Code 28 = CM_PROB_FAILED_INSTALL (no driver), or no WinUSB/usbccgp/android service bound
+        no_driver = prob_code in (28, 1, 18) or (not service and kind in ("fastboot", "adb"))
+        if no_driver:
+            primary_id = (hwid.split(" | ")[0] if hwid else "") or (compat.split(" | ")[0] if compat else "")
+            return DriverReport(
+                ok=False,
+                issue_type="missing_driver",
+                device_name=desc or ("Android FastbootD / Bootloader" if kind == "fastboot" else "Android Device"),
+                hardware_id=primary_id,
+                problem_code=prob_code or 28,
+                service_name=service,
+                details=(
+                    f"{desc or 'Android USB'} has no Windows WinUSB driver "
+                    f"(PnP Code {prob_code or 28})."
+                ),
+            )
 
     if first_mtk is not None:
         return first_mtk

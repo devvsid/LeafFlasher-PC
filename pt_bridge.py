@@ -6,7 +6,13 @@ import threading
 import time
 from typing import Callable, Dict, List, Optional, Tuple
 
-from usb_transport import DeviceInfo, DeviceMode, find_android_usb_interface
+from usb_transport import (
+    DeviceInfo,
+    DeviceMode,
+    find_android_mtp_usb_interface,
+    find_android_usb_interface,
+    find_any_android_usb_device,
+)
 
 CREATE_NO_WINDOW = 0x08000000
 
@@ -195,9 +201,8 @@ def fastboot_has_device(cancel_flag: Optional[Callable[[], bool]] = None) -> boo
 
 def adb_has_device(cancel_flag: Optional[Callable[[], bool]] = None) -> bool:
     """Fast check whether any ADB / recovery / sideload device is visible."""
-    if find_android_usb_interface(target_proto=1) is None:
-        rc, out = run_tool("adb", ["devices"], timeout=2.0, cancel_flag=cancel_flag, abort_waiting_sec=0.0)
-        return rc == 0 and len([ln for ln in out.splitlines()[1:] if ln.strip()]) > 0
+    if find_android_usb_interface(target_proto=1) is None and not find_any_android_usb_device():
+        return False
     rc, out = run_tool("adb", ["devices"], timeout=2.5, cancel_flag=cancel_flag, abort_waiting_sec=0.0)
     return rc == 0 and len([ln for ln in out.splitlines()[1:] if ln.strip()]) > 0
 
@@ -292,38 +297,38 @@ def detect_connected_device() -> Tuple[DeviceMode, Optional[DeviceInfo]]:
             serial=fb_serial,
         )
 
-    # Avoid unnecessary adb server wakeups when no ADB USB interface is connected
-    if find_android_usb_interface(target_proto=1) is None:
-        from usb_transport import find_android_mtp_usb_interface
-        mtp_name = find_android_mtp_usb_interface()
-        if mtp_name:
-            return DeviceMode.OS_MTP, DeviceInfo(product=mtp_name, serial="MTP")
-        return DeviceMode.DISCONNECTED, None
+    # Run ADB check whenever libusb or Windows PnP sees any Android / OEM ADB device;
+    # otherwise check OS File Transfer (MTP) directly without waking adb.exe unnecessarily.
+    has_adb_candidate = find_android_usb_interface(target_proto=1) is not None or find_any_android_usb_device()
+    if has_adb_candidate:
+        rc_a, out_a = run_tool("adb", ["devices", "-l"], timeout=3.0)
+        if rc_a == 0 and out_a:
+            for line in out_a.splitlines()[1:]:
+                line = line.strip()
+                if not line:
+                    continue
+                parts = line.split()
+                if len(parts) < 2:
+                    continue
+                serial = parts[0]
+                state = parts[1].lower()
+                model = serial
+                for tok in parts[2:]:
+                    if tok.startswith("model:") or tok.startswith("device:"):
+                        model = tok.split(":", 1)[1]
+                        break
+                if state == "unauthorized":
+                    return DeviceMode.ADB_UNAUTHORIZED, DeviceInfo(product=model, serial=serial)
+                if state == "sideload":
+                    return DeviceMode.ADB_SIDELOAD, DeviceInfo(product=model, serial=serial)
+                if state in ("recovery", "rescue"):
+                    return DeviceMode.ADB_RECOVERY, DeviceInfo(product=model, serial=serial)
+                if state == "device":
+                    return DeviceMode.ADB, DeviceInfo(product=model, serial=serial)
 
-    rc_a, out_a = run_tool("adb", ["devices", "-l"], timeout=3.0)
-    if rc_a == 0 and out_a:
-        for line in out_a.splitlines()[1:]:
-            line = line.strip()
-            if not line:
-                continue
-            parts = line.split()
-            if len(parts) < 2:
-                continue
-            serial = parts[0]
-            state = parts[1].lower()
-            model = serial
-            for tok in parts[2:]:
-                if tok.startswith("model:") or tok.startswith("device:"):
-                    model = tok.split(":", 1)[1]
-                    break
-            if state == "unauthorized":
-                return DeviceMode.ADB_UNAUTHORIZED, DeviceInfo(product=model, serial=serial)
-            if state == "sideload":
-                return DeviceMode.ADB_SIDELOAD, DeviceInfo(product=model, serial=serial)
-            if state in ("recovery", "rescue"):
-                return DeviceMode.ADB_RECOVERY, DeviceInfo(product=model, serial=serial)
-            if state == "device":
-                return DeviceMode.ADB, DeviceInfo(product=model, serial=serial)
+    mtp_name = find_android_mtp_usb_interface()
+    if mtp_name:
+        return DeviceMode.OS_MTP, DeviceInfo(product=mtp_name, serial="MTP")
 
     return DeviceMode.DISCONNECTED, None
 

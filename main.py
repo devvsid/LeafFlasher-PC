@@ -115,7 +115,9 @@ from pt_bridge import (
 from usb_transport import (
     DeviceInfo,
     DeviceMode,
+    find_android_mtp_usb_interface,
     find_android_usb_interface,
+    find_any_android_usb_device,
 )
 
 
@@ -2013,9 +2015,10 @@ class LeafFlasherMainWindow(QMainWindow):
         self._dot_timer.timeout.connect(self._pulse_status_dot)
         self._dot_timer.start(850)
 
+        self._last_drv_check_ts = 0.0
         self.usb_timer = QTimer(self)
         self.usb_timer.timeout.connect(self._poll_usb_async)
-        self.usb_timer.start(2200)
+        self.usb_timer.start(950)
         QTimer.singleShot(140, self._poll_usb_async)
 
     def showEvent(self, event):
@@ -3696,7 +3699,11 @@ class LeafFlasherMainWindow(QMainWindow):
                     if self.current_mode == DeviceMode.RECONNECTING:
                         self._busy_disconnect_misses = 0
                         return
-                    if find_android_usb_interface() is None:
+                    if (
+                        find_android_usb_interface() is None
+                        and not find_any_android_usb_device()
+                        and find_android_mtp_usb_interface() is None
+                    ):
                         self._busy_disconnect_misses += 1
                         if self._busy_disconnect_misses >= 5 and self.current_mode != DeviceMode.DISCONNECTED:
                             self.signals.status_changed.emit(DeviceMode.DISCONNECTED, None)
@@ -3705,9 +3712,17 @@ class LeafFlasherMainWindow(QMainWindow):
                     return
                 self._busy_disconnect_misses = 0
                 mode, info = detect_connected_device()
-                drv_rep = driver_check.check_usb_drivers() if mode == DeviceMode.DISCONNECTED else None
+                drv_rep = None
+                if mode == DeviceMode.DISCONNECTED:
+                    now_ts = time.monotonic()
+                    if now_ts - getattr(self, "_last_drv_check_ts", 0.0) >= 4.0:
+                        self._last_drv_check_ts = now_ts
+                        drv_rep = driver_check.check_usb_drivers()
+                else:
+                    self._last_drv_check_ts = 0.0
                 self.signals.status_changed.emit(mode, info)
-                self.signals.driver_health.emit(drv_rep)
+                if mode != DeviceMode.DISCONNECTED or drv_rep is not None:
+                    self.signals.driver_health.emit(drv_rep)
             except Exception as e:
                 self.signals.status_changed.emit(DeviceMode.DISCONNECTED, DeviceInfo(product=str(e)))
             finally:

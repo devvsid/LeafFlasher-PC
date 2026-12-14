@@ -1,6 +1,7 @@
 import array
 import os
 import struct
+import sys
 import time
 import threading
 from dataclasses import dataclass
@@ -56,38 +57,39 @@ def _get_backend():
     return libusb_package.get_libusb1_backend()
 
 
+ANDROID_VENDOR_IDS = {
+    0x18D1,  # Google
+    0x2717,  # Xiaomi / Redmi / POCO
+    0x04E8,  # Samsung
+    0x2A70,  # OnePlus
+    0x22D9,  # OPPO / Realme
+    0x22B8,  # Motorola
+    0x0FCE,  # Sony
+    0x0B05,  # ASUS
+    0x0BB4,  # HTC
+    0x2D95,  # Vivo
+    0x0E8D,  # MediaTek
+    0x05C6,  # Qualcomm
+    0x19D2,  # ZTE
+    0x12D1,  # Huawei / Honor
+    0x2A45,  # Meizu
+    0x1782,  # Unisoc
+    0x2AE5,  # Nothing
+    0x3201,  # Nothing
+}
+
+
 def find_android_usb_interface(target_proto: Optional[int] = None) -> Optional[Tuple[usb.core.Device, int, int, int, int]]:
     """
     Returns (device, interface_number, ep_in_addr, ep_out_addr, protocol) or None.
     protocol: 3 = Fastboot, 1 = ADB.
     Strictly skips MediaTek BROM/Preloader and MTP interfaces.
     """
-    backend = _get_backend()
     try:
-        devices = usb.core.find(find_all=True, backend=backend)
-    except Exception:
-        return None
-
-
-def find_android_mtp_usb_interface() -> Optional[str]:
-    """Detects an Android phone connected in OS File Transfer (MTP / PTP) mode."""
-    try:
-        backend = libusb_package.get_libusb1_backend()
+        backend = _get_backend()
         devices = usb.core.find(find_all=True, backend=backend) or []
     except Exception:
         return None
-    for dev in devices:
-        try:
-            if dev.idVendor == 0x0E8D and dev.idProduct in MTK_IGNORED_PIDS:
-                continue
-            for cfg in dev:
-                for intf in cfg:
-                    if intf.bInterfaceClass == 6 and intf.bInterfaceSubClass == 1:
-                        return str(getattr(dev, "product", "") or "Android File Transfer (MTP)")
-        except Exception:
-            continue
-    return None
-
     for dev in devices:
         try:
             if dev.idVendor == 0x0E8D and dev.idProduct in MTK_IGNORED_PIDS:
@@ -114,23 +116,78 @@ def find_android_mtp_usb_interface() -> Optional[str]:
     return None
 
 
+def find_any_android_usb_device() -> bool:
+    """Fast check for any attached Android / OEM composite USB device (even if WinUSB isn't bound)."""
+    try:
+        backend = _get_backend()
+        devices = usb.core.find(find_all=True, backend=backend) or []
+    except Exception:
+        devices = []
+    for dev in devices:
+        try:
+            if dev.idVendor == 0x0E8D and dev.idProduct in MTK_IGNORED_PIDS:
+                continue
+            if dev.idVendor in ANDROID_VENDOR_IDS:
+                return True
+            for cfg in dev:
+                for intf in cfg:
+                    if intf.bInterfaceClass == 255 and intf.bInterfaceSubClass == 66:
+                        return True
+        except Exception:
+            continue
+    if sys.platform == "win32":
+        try:
+            import driver_check
+            if driver_check.has_windows_android_usb_pnp():
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def _safe_usb_product_label(dev: usb.core.Device, fallback: str = "Android File Transfer (MTP)") -> str:
+    try:
+        prod = getattr(dev, "product", None)
+        if prod and str(prod).strip():
+            return str(prod).strip()
+    except Exception:
+        pass
+    return fallback
+
+
 def find_android_mtp_usb_interface() -> Optional[str]:
     """Detects an Android phone connected in OS File Transfer (MTP / PTP) mode."""
     try:
-        backend = libusb_package.get_libusb1_backend()
+        backend = _get_backend()
         devices = usb.core.find(find_all=True, backend=backend) or []
     except Exception:
-        return None
+        devices = []
     for dev in devices:
         try:
             if dev.idVendor == 0x0E8D and dev.idProduct in MTK_IGNORED_PIDS:
                 continue
             for cfg in dev:
                 for intf in cfg:
-                    if intf.bInterfaceClass == 6 and intf.bInterfaceSubClass == 1:
-                        return str(getattr(dev, "product", "") or "Android File Transfer (MTP)")
+                    # Standard Still Image MTP (6/1/x) or Vendor-Specific Microsoft OS MTP (255/255/0)
+                    is_std_mtp = intf.bInterfaceClass == 6 and intf.bInterfaceSubClass == 1
+                    is_vendor_mtp = (
+                        intf.bInterfaceClass == 255
+                        and intf.bInterfaceSubClass == 255
+                        and intf.bInterfaceProtocol == 0
+                        and dev.idVendor in ANDROID_VENDOR_IDS
+                    )
+                    if is_std_mtp or is_vendor_mtp:
+                        return _safe_usb_product_label(dev)
         except Exception:
             continue
+    if sys.platform == "win32":
+        try:
+            import driver_check
+            pnp_mtp = driver_check.find_windows_android_mtp_name()
+            if pnp_mtp:
+                return pnp_mtp
+        except Exception:
+            pass
     return None
 
 
@@ -141,8 +198,8 @@ class UsbEndpointTransport:
         self.ep_in = ep_in
         self.ep_out = ep_out
         self._lock = threading.Lock()
-        # AOSP fastboot Windows WinUSB max bulk URB is 1 MB (higher values like 4 MB can stall host controllers)
-        self.chunk_size = 1024 * 1024
+        # AOSP fastboot Windows WinUSB max bulk URB is 1 MB; Linux USBDEVFS supports larger 2 MB transfers
+        self.chunk_size = (2 * 1024 * 1024) if sys.platform != "win32" else (1024 * 1024)
         try:
             if dev.is_kernel_driver_active(intf_num):
                 dev.detach_kernel_driver(intf_num)
