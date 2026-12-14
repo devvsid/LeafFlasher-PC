@@ -530,9 +530,9 @@ def adb_shell_checked(cmd: str, timeout: float = 15.0) -> Tuple[bool, str]:
 def _parse_ls_output(remote_dir: str, raw: str) -> List[Dict[str, object]]:
     norm = "/" if remote_dir.strip() == "/" else remote_dir.rstrip("/")
     entries: List[Dict[str, object]] = []
-    # Matches Toybox/BusyBox `ls -la` / `ls -laL` lines:
-    # drwxrwx--x 12 root sdcard_rw 4096 2026-01-01 12:00 Download
-    # lrwxrwxrwx  1 root root       11 2026-01-01 12:00 sdcard -> /storage/self/primary
+    # Matches Toybox/BusyBox `ls -la` / `ls -laL` lines with YYYY-MM-DD HH:MM or Mon DD (HH:MM|YYYY)
+    rx_iso = re.compile(r"^\S+\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\s+(.+)$")
+    rx_unix = re.compile(r"^\S+\s+\d+\s+\S+\s+\S+\s+(\d+)\s+[A-Za-z]{3}\s+\d{1,2}\s+(?:\d{2}:\d{2}|\d{4})\s+(.+)$")
     for ln in raw.splitlines():
         s = ln.strip()
         if not s or s.startswith("total ") or s.startswith("ls:"):
@@ -540,22 +540,25 @@ def _parse_ls_output(remote_dir: str, raw: str) -> List[Dict[str, object]]:
         if len(s) < 10 or s[0] not in ("d", "-", "l", "c", "b", "p", "s"):
             continue
         is_dir = s[0] in ("d", "l")
-        parts = s.split(None, 8)
-        if len(parts) < 6:
-            continue
-        # Handle both `... YYYY-MM-DD HH:MM name` (8+ fields) and `... Mon DD HH:MM name` (9 fields)
-        size_val = 0
-        for tok in parts[1:6]:
-            if tok.isdigit():
-                size_val = int(tok)
-        # Find time token HH:MM or year before filename
-        name_part = ""
-        for idx, tok in enumerate(parts):
-            if ":" in tok and len(tok) <= 8 and idx + 1 < len(parts):
-                name_part = " ".join(parts[idx + 1:])
-                break
-        if not name_part:
-            name_part = parts[-1]
+        m = rx_iso.match(s) or rx_unix.match(s)
+        if m:
+            size_val = int(m.group(1))
+            name_part = m.group(2).strip()
+        else:
+            parts = s.split(None, 8)
+            if len(parts) < 6:
+                continue
+            size_val = 0
+            for tok in parts[1:6]:
+                if tok.isdigit():
+                    size_val = int(tok)
+            name_part = ""
+            for idx, tok in enumerate(parts):
+                if ":" in tok and len(tok) <= 8 and idx + 1 < len(parts):
+                    name_part = " ".join(parts[idx + 1:])
+                    break
+            if not name_part:
+                name_part = parts[-1]
         if " -> " in name_part and s[0] == "l":
             name_part = name_part.split(" -> ", 1)[0].strip()
         if not name_part or name_part in (".", ".."):
@@ -573,10 +576,22 @@ def _parse_ls_output(remote_dir: str, raw: str) -> List[Dict[str, object]]:
 
 def adb_list_dir(remote_dir: str) -> Tuple[bool, List[Dict[str, object]], str]:
     norm = "/" if not remote_dir.strip() or remote_dir.strip() == "/" else remote_dir.strip().rstrip("/")
-    ok, out = adb_shell_checked(f"ls -la {_sh_quote(norm)}", timeout=12.0)
+    # Always append trailing '/' so symlinked directories like /sdcard resolve into their contents
+    dir_arg = "/" if norm == "/" else f"{norm}/"
+    q = _sh_quote(dir_arg)
+    ok, out = adb_shell_checked(f"ls -laL {q} 2>/dev/null || ls -la {q}", timeout=12.0)
+    if not ok and norm == "/sdcard":
+        ok, out = adb_shell_checked("ls -laL /storage/emulated/0/ 2>/dev/null || ls -la /storage/emulated/0/", timeout=12.0)
+        if ok:
+            norm = "/storage/emulated/0"
     if not ok:
         return False, [], out
     return True, _parse_ls_output(norm, out), ""
+
+
+def adb_read_text_file(remote_path: str, max_bytes: int = 512 * 1024) -> Tuple[bool, str]:
+    ok, out = adb_shell_checked(f"head -c {int(max_bytes)} {_sh_quote(remote_path)}", timeout=12.0)
+    return ok, ("" if out == "OK" else out)
 
 
 def adb_copy(src_path: str, dest_dir: str) -> Tuple[bool, str]:
@@ -614,5 +629,5 @@ def adb_push_file(local_path: str, remote_path: str) -> Tuple[bool, str]:
 def adb_pull_file(remote_path: str, local_path: str) -> Tuple[bool, str]:
     rc, out = run_tool("adb", ["pull", remote_path, local_path], timeout=300.0)
     if rc == 0:
-        return True, out.strip() or f"Saved {os.path.basename(local_path)}"
+        return True, out.strip() or f"Pulled {os.path.basename(remote_path)}"
     return False, out.strip() or f"adb pull failed ({rc})"

@@ -54,11 +54,14 @@ def _run_to_file(
     )
     body = (out or "").strip()
     if body:
-        with open(out_file, "w", encoding="utf-8") as fh:
-            if fallback_header:
-                fh.write(fallback_header + "\n")
-            fh.write(body + "\n")
-        return rc == 0, body
+        cleaned_lines = [ln for ln in body.splitlines() if "inaccessible or not found" not in ln.lower()]
+        body_clean = "\n".join(cleaned_lines).strip()
+        if body_clean:
+            with open(out_file, "w", encoding="utf-8") as fh:
+                if fallback_header:
+                    fh.write(fallback_header + "\n")
+                fh.write(body_clean + "\n")
+            return rc == 0, body_clean
     return False, ""
 
 
@@ -143,6 +146,25 @@ def grab_device_logs(
         if active_mode in (DeviceMode.ADB, DeviceMode.ADB_RECOVERY):
             s_args = ["-s", active_info.serial] if active_info and active_info.serial else []
 
+            # Probe working root su binary once (avoid "sh: su: inaccessible or not found" spam)
+            _rc_su, _out_su = pt_bridge.run_tool(
+                "adb",
+                s_args + ["shell", "for p in su /debug_ramdisk/su /sbin/su /system/bin/su /system/xbin/su /data/adb/ksu/bin/su /data/adb/ap/bin/su /data/adb/magisk/su; do if command -v \"$p\" >/dev/null 2>&1 || [ -x \"$p\" ]; then if \"$p\" -c id 2>/dev/null | grep -q 'uid=0'; then echo \"$p\"; break; fi; fi; done"],
+                timeout=6.0,
+            )
+            su_bin = ""
+            if _rc_su == 0 and _out_su:
+                for _ln in _out_su.splitlines():
+                    _t = _ln.strip()
+                    if _t and "inaccessible" not in _t.lower():
+                        su_bin = _t
+                        break
+
+            def _with_su(cmd: str) -> str:
+                if su_bin:
+                    return f"{cmd} 2>/dev/null || {su_bin} -c '{cmd}' 2>/dev/null"
+                return f"{cmd} 2>/dev/null"
+
             # 1. Core recovery.log (pull /tmp/recovery.log + recovery backups)
             _check_cancel()
             if progress_cb:
@@ -161,7 +183,7 @@ def grab_device_logs(
             else:
                 ok_rec, _ = _run_to_file(
                     "adb",
-                    s_args + ["shell", "cat /tmp/recovery.log /cache/recovery/last_log /cache/recovery/last_kmsg 2>&1"],
+                    s_args + ["shell", "for p in /tmp/recovery.log /cache/recovery/last_log /cache/recovery/last_kmsg; do [ -r \"$p\" ] && echo \"=== $p ===\" && cat \"$p\"; done"],
                     rec_file,
                     timeout=10.0,
                     proc_holder=proc_holder,
@@ -172,10 +194,12 @@ def grab_device_logs(
                     collected_files.append("recovery.log")
 
             # 2. Logcat, dmesg, last_boot.log
+            dmesg_sh = f"{_with_su('dmesg')} || logcat -b kernel -d -v threadtime -t 3000 2>/dev/null"
+            last_boot_sh = f"{_with_su('cat /proc/last_kmsg')}; echo '--- PSTORE ---'; {_with_su('cat /sys/fs/pstore/*')}; echo '--- CMDLINE & VERSION ---'; cat /proc/cmdline /proc/version 2>/dev/null"
             core_cmds = [
-                ("logcat.log", ["logcat", "-b", "all", "-d", "-v", "threadtime"], 20.0, "Capturing logcat…", 18),
-                ("dmesg.log", ["shell", "dmesg 2>/dev/null || su -c dmesg 2>&1"], 14.0, "Capturing kernel dmesg…", 26),
-                ("last_boot.log", ["shell", "cat /proc/last_kmsg 2>/dev/null || su -c 'cat /proc/last_kmsg' 2>/dev/null; echo '--- PSTORE ---'; cat /sys/fs/pstore/* 2>/dev/null || su -c 'cat /sys/fs/pstore/*' 2>/dev/null"], 12.0, "Capturing last_kmsg & pstore…", 34),
+                ("logcat.log", ["logcat", "-b", "main,system,crash,events,kernel", "-d", "-v", "threadtime"], 20.0, "Capturing logcat…", 18),
+                ("dmesg.log", ["shell", dmesg_sh], 14.0, "Capturing kernel dmesg…", 26),
+                ("last_boot.log", ["shell", last_boot_sh], 12.0, "Capturing last_kmsg & pstore…", 34),
             ]
             dmesg_text = ""
             for fname, args, to_s, msg, pct in core_cmds:
@@ -201,18 +225,19 @@ def grab_device_logs(
             # 3. System info, block devices, init/process states
             sys_cmds = [
                 ("props.log", "getprop", 8.0, "Reading system properties…", 42),
-                ("ps.log", "ps -ef 2>/dev/null || ps -A 2>/dev/null || ps", 8.0, "Reading running processes…", 48),
+                ("ps.log", "ps -A 2>/dev/null || ps -ef 2>/dev/null || ps", 8.0, "Reading running processes…", 48),
                 ("mount.log", "mount", 8.0, "Reading mount table…", 52),
                 ("df.log", "df -h", 8.0, "Reading filesystem usage…", 56),
-                ("lsof.log", "lsof 2>/dev/null || su -c lsof 2>&1", 10.0, "Reading open files (lsof)…", 60),
-                ("lsmod.log", "lsmod 2>/dev/null || su -c lsmod 2>&1", 8.0, "Reading kernel modules…", 64),
-                ("selinux.log", "getenforce 2>&1", 6.0, "Checking SELinux mode…", 67),
-                ("block_devices.log", "ls -la /dev/block/ 2>&1; echo '--- by-name ---'; ls -la /dev/block/by-name/ /dev/block/bootdevice/by-name/ 2>&1", 8.0, "Inspecting block devices…", 71),
-                ("blkid.log", "blkid 2>/dev/null || su -c blkid 2>&1", 8.0, "Reading block UUIDs (blkid)…", 74),
+                ("lsof.log", _with_su("lsof"), 10.0, "Reading open files (lsof)…", 60),
+                ("lsmod.log", _with_su("lsmod"), 8.0, "Reading kernel modules…", 64),
+                ("selinux.log", "getenforce 2>/dev/null || cat /sys/fs/selinux/enforce 2>/dev/null", 6.0, "Checking SELinux mode…", 67),
+                ("block_devices.log", "ls -la /dev/block/ 2>/dev/null; echo '--- by-name ---'; ls -la /dev/block/by-name/ /dev/block/bootdevice/by-name/ 2>/dev/null", 8.0, "Inspecting block devices…", 71),
+                ("blkid.log", _with_su("blkid"), 8.0, "Reading block UUIDs (blkid)…", 74),
                 ("init_status.log", "(ps -A 2>/dev/null || ps) | grep -i init", 6.0, "Checking init state…", 77),
                 ("crashdumps.log", "(ps -A 2>/dev/null || ps) | grep -i crash_dump", 6.0, "Checking crash_dump processes…", 80),
-                ("zygote_pid.log", "pidof zygote zygote64 2>&1", 6.0, "Checking zygote PIDs…", 82),
-                ("surfaceflinger_pid.log", "pidof surfaceflinger 2>&1", 6.0, "Checking surfaceflinger PID…", 84),
+                ("zygote_pid.log", "pidof zygote zygote64 2>/dev/null", 6.0, "Checking zygote PIDs…", 82),
+                ("surfaceflinger_pid.log", "pidof surfaceflinger 2>/dev/null", 6.0, "Checking surfaceflinger PID…", 84),
+                ("dumpsys_summary.log", "dumpsys -l 2>/dev/null; echo '--- BATTERY ---'; dumpsys battery 2>/dev/null", 10.0, "Reading dumpsys summary…", 85),
             ]
             sf_pid_text = ""
             for fname, sh_cmd, to_s, msg, pct in sys_cmds:
@@ -242,9 +267,9 @@ def grab_device_logs(
                 except OSError:
                     pass
 
-            # 5. Optional Advanced: debuggerd & short safe strace if surfaceflinger PID exists
+            # 5. Optional Advanced: debuggerd if rooted and surfaceflinger PID exists
             m_pid = re.search(r"\b(\d+)\b", sf_pid_text)
-            if m_pid and active_mode == DeviceMode.ADB:
+            if m_pid and active_mode == DeviceMode.ADB and su_bin:
                 sf_pid = m_pid.group(1)
                 _check_cancel()
                 if progress_cb:
@@ -252,7 +277,7 @@ def grab_device_logs(
                 dbg_file = os.path.join(bundle_dir, "debuggerd_surfaceflinger.log")
                 ok_dbg, _ = _run_to_file(
                     "adb",
-                    s_args + ["shell", f"debuggerd {sf_pid} 2>/dev/null || su -c 'debuggerd {sf_pid}' 2>&1"],
+                    s_args + ["shell", f"debuggerd {sf_pid} 2>/dev/null || {su_bin} -c 'debuggerd {sf_pid}' 2>/dev/null"],
                     dbg_file,
                     timeout=10.0,
                     proc_holder=proc_holder,
@@ -260,25 +285,6 @@ def grab_device_logs(
                 )
                 if ok_dbg:
                     collected_files.append("debuggerd_surfaceflinger.log")
-
-                strace_local = os.path.join(bundle_dir, "surfaceflinger_strace.txt")
-                rc_st, _ = pt_bridge.run_tool(
-                    "adb",
-                    s_args + ["shell", f"which strace >/dev/null 2>&1 && (timeout 2 strace -p {sf_pid} -o /sdcard/surfaceflinger_strace.txt 2>/dev/null || su -c 'timeout 2 strace -p {sf_pid} -o /sdcard/surfaceflinger_strace.txt' 2>/dev/null)"],
-                    timeout=6.0,
-                    proc_holder=proc_holder,
-                    cancel_flag=cancel_flag,
-                )
-                pt_bridge.run_tool(
-                    "adb",
-                    s_args + ["pull", "/sdcard/surfaceflinger_strace.txt", strace_local],
-                    timeout=8.0,
-                    proc_holder=proc_holder,
-                    cancel_flag=cancel_flag,
-                )
-                if os.path.isfile(strace_local) and os.path.getsize(strace_local) > 0:
-                    collected_files.append("surfaceflinger_strace.txt")
-                pt_bridge.run_tool("adb", s_args + ["shell", "rm -f /sdcard/surfaceflinger_strace.txt"], timeout=4.0)
 
         elif active_mode in (DeviceMode.BOOTLOADER, DeviceMode.FASTBOOTD):
             s_args = ["-s", active_info.serial] if active_info and active_info.serial else []
