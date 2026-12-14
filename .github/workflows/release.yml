@@ -3,6 +3,8 @@ run-name: Leaf Flasher PC ${{ github.ref_name }}
 
 on:
   push:
+    branches:
+      - "main"
     tags:
       - "v*"
   workflow_dispatch:

@@ -1,9 +1,12 @@
 import ctypes
+import json
 import os
 import shutil
 import sys
+import tempfile
 import threading
 import time
+import webbrowser
 from typing import List, Optional, Tuple
 
 from i18n import tr, set_language, get_language, get_language_meta, list_languages, is_rtl
@@ -1779,7 +1782,7 @@ class ZipExtractorDialog(QDialog):
         self.finished.connect(self._cleanup_signals)
 
         animate_dialog_entrance(self, parent=parent, keep_size=True)
-        threading.Thread(target=self._inspect_worker, daemon=True).start()
+        QTimer.singleShot(0, lambda: threading.Thread(target=self._inspect_worker, daemon=True).start())
 
     def _cancel_and_close(self):
         self._cancelled = True
@@ -1843,6 +1846,7 @@ class ZipExtractorDialog(QDialog):
         self.list_widget.blockSignals(True)
         item.setCheckState(new_state)
         self.list_widget.blockSignals(False)
+        self.list_widget.setUpdatesEnabled(True)
         if e is not None:
             if new_state == Qt.Checked:
                 self.checked_ids.add(e.id)
@@ -1851,6 +1855,7 @@ class ZipExtractorDialog(QDialog):
 
     def _refresh_list(self):
         q = self.search_box.text().strip().lower()
+        self.list_widget.setUpdatesEnabled(False)
         self.list_widget.blockSignals(True)
         self.list_widget.clear()
         for e in self.entries:
@@ -1864,6 +1869,7 @@ class ZipExtractorDialog(QDialog):
             it.setCheckState(Qt.Checked if e.id in self.checked_ids else Qt.Unchecked)
             self.list_widget.addItem(it)
         self.list_widget.blockSignals(False)
+        self.list_widget.setUpdatesEnabled(True)
 
     def _select_root_preset(self):
         self.list_widget.blockSignals(True)
@@ -1874,6 +1880,7 @@ class ZipExtractorDialog(QDialog):
                 it.setCheckState(Qt.Checked)
                 self.checked_ids.add(e.id)
         self.list_widget.blockSignals(False)
+        self.list_widget.setUpdatesEnabled(True)
 
     def _select_all(self):
         self.list_widget.blockSignals(True)
@@ -1884,6 +1891,7 @@ class ZipExtractorDialog(QDialog):
             if e is not None:
                 self.checked_ids.add(e.id)
         self.list_widget.blockSignals(False)
+        self.list_widget.setUpdatesEnabled(True)
 
     def _pick_folder(self):
         d = QFileDialog.getExistingDirectory(self, "Choose Output Folder", self.out_dir)
@@ -2037,6 +2045,8 @@ class LeafFlasherMainWindow(QMainWindow):
             self._fade_anim.setEndValue(1.0)
             self._fade_anim.setEasingCurve(QEasingCurve.OutCubic)
             self._fade_anim.start()
+            QTimer.singleShot(450, self._maybe_show_startup_update_reminder)
+            self._fade_anim.start()
 
     def closeEvent(self, event):
         self.is_cancelled = True
@@ -2102,11 +2112,17 @@ class LeafFlasherMainWindow(QMainWindow):
         sidebar_lay.setSpacing(12)
         sidebar_lay.setContentsMargins(15, 14, 15, 14)
 
-        # Exact Android Header: Crisp LeafLogo + Rounded Gradient "Leaf Flasher" + "by sid_imp" pill + 🌐 / ? / ↻ buttons
+        # Exact Android Header: Clickable LeafLogo + Rounded Gradient "Leaf Flasher" + "by sid_imp" pill + 🌐 / ? / ↻ buttons
         hdr = QHBoxLayout()
         hdr.setSpacing(6)
 
-        hdr.addWidget(LeafLogoWidget(44))
+        brand_wrap = QWidget()
+        brand_wrap.setCursor(Qt.PointingHandCursor)
+        brand_wrap.setToolTip("Click to check Leaf Flasher updates & release links")
+        bw_lay = QHBoxLayout(brand_wrap)
+        bw_lay.setContentsMargins(0, 0, 0, 0)
+        bw_lay.setSpacing(6)
+        bw_lay.addWidget(LeafLogoWidget(44))
 
         title_col = QVBoxLayout()
         title_col.setSpacing(3)
@@ -2137,7 +2153,9 @@ class LeafFlasherMainWindow(QMainWindow):
         ap_row.addStretch(1)
         title_col.addLayout(ap_row)
 
-        hdr.addLayout(title_col, 1)
+        bw_lay.addLayout(title_col, 1)
+        brand_wrap.mousePressEvent = lambda _e: self._show_update_reminder(manual=True)
+        hdr.addWidget(brand_wrap, 1)
 
         self.btn_lang = GlowButton("", glow_color="#8BD8B5")
         self.btn_lang.setObjectName("HeaderCircleBtn")
@@ -2952,9 +2970,11 @@ class LeafFlasherMainWindow(QMainWindow):
         threading.Thread(target=run, daemon=True).start()
 
     def _on_adb_files_loaded(self, ok: bool, entries: list, err: str):
+        self.files_list.setUpdatesEnabled(False)
         self.files_list.clear()
         if not ok:
             self.adb_entries = []
+            self.files_list.setUpdatesEnabled(True)
             self.lbl_files_status.setText(f"✗ {err or 'Unable to list directory'}")
             return
         self.adb_entries = entries
@@ -2967,6 +2987,7 @@ class LeafFlasherMainWindow(QMainWindow):
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
             it.setCheckState(Qt.Unchecked)
             self.files_list.addItem(it)
+        self.files_list.setUpdatesEnabled(True)
         self.lbl_files_status.setText(f"{len(entries)} item(s) in {self.adb_dir}")
 
     def _on_adb_files_op_done(self, ok: bool, msg: str):
@@ -3355,9 +3376,11 @@ class LeafFlasherMainWindow(QMainWindow):
         threading.Thread(target=run, daemon=True).start()
 
     def _on_adb_files_loaded(self, ok: bool, entries: list, err: str):
+        self.files_list.setUpdatesEnabled(False)
         self.files_list.clear()
         if not ok:
             self.adb_entries = []
+            self.files_list.setUpdatesEnabled(True)
             self.lbl_files_status.setText(f"✗ {err or 'Unable to list directory'}")
             return
         self.adb_entries = entries
@@ -3370,6 +3393,7 @@ class LeafFlasherMainWindow(QMainWindow):
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
             it.setCheckState(Qt.Unchecked)
             self.files_list.addItem(it)
+        self.files_list.setUpdatesEnabled(True)
         self.lbl_files_status.setText(f"{len(entries)} item(s) in {self.adb_dir}")
 
     def _on_adb_files_op_done(self, ok: bool, msg: str):
@@ -3935,9 +3959,11 @@ class LeafFlasherMainWindow(QMainWindow):
         threading.Thread(target=run, daemon=True).start()
 
     def _on_adb_files_loaded(self, ok: bool, entries: list, err: str):
+        self.files_list.setUpdatesEnabled(False)
         self.files_list.clear()
         if not ok:
             self.adb_entries = []
+            self.files_list.setUpdatesEnabled(True)
             self.lbl_files_status.setText(f"✗ {err or 'Unable to list directory'}")
             return
         self.adb_entries = entries
@@ -3950,6 +3976,7 @@ class LeafFlasherMainWindow(QMainWindow):
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
             it.setCheckState(Qt.Unchecked)
             self.files_list.addItem(it)
+        self.files_list.setUpdatesEnabled(True)
         self.lbl_files_status.setText(f"{len(entries)} item(s) in {self.adb_dir}")
 
     def _on_adb_files_op_done(self, ok: bool, msg: str):
@@ -4531,6 +4558,112 @@ class LeafFlasherMainWindow(QMainWindow):
             self.rom_unpacked_dir = ""
             self._dismiss_workspace_banner()
             self._on_rom_indexed(d, index_rom_folder(d))
+
+    def _prefs_path(self) -> str:
+        return os.path.join(os.path.expanduser("~"), ".leafflasher_pc_prefs.json")
+
+    def _load_pc_prefs(self) -> dict:
+        try:
+            with open(self._prefs_path(), encoding="utf-8") as fh:
+                data = json.load(fh)
+                return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _save_pc_prefs(self, prefs: dict):
+        try:
+            with open(self._prefs_path(), "w", encoding="utf-8") as fh:
+                json.dump(prefs, fh, indent=2)
+        except Exception:
+            pass
+
+    def _maybe_show_startup_update_reminder(self):
+        if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            return
+        if self._load_pc_prefs().get("hide_update_reminder"):
+            return
+        self._show_update_reminder(manual=False)
+
+    def _show_update_reminder(self, manual: bool = False):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Check for Leaf Flasher Updates")
+        dlg.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        dlg.setAttribute(Qt.WA_TranslucentBackground)
+        dlg.setMinimumWidth(520)
+        dlg.setMaximumWidth(620)
+
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(16, 16, 16, 16)
+        card = OneUiBubbleFrame("OneUiCardAlt")
+        glow = QGraphicsDropShadowEffect(card)
+        glow.setBlurRadius(34)
+        glow.setOffset(0, 6)
+        glow.setColor(QColor(30, 212, 132, 75))
+        card.setGraphicsEffect(glow)
+
+        cl = QVBoxLayout(card)
+        cl.setSpacing(12)
+        cl.setContentsMargins(22, 20, 22, 20)
+
+        top = QHBoxLayout()
+        lbl_t = QLabel("Check for Leaf Flasher Updates")
+        lbl_t.setStyleSheet("font-size: 17px; font-weight: 800; color: #F2F7F4;")
+        btn_x = GlowButton("✕", glow_color="#8CA398")
+        btn_x.setObjectName("InfoBtn")
+        btn_x.clicked.connect(dlg.reject)
+        top.addWidget(lbl_t, 1)
+        top.addWidget(btn_x)
+        cl.addLayout(top)
+
+        lbl_sub = QLabel("100% Offline • Recommended for Device Safety & Experience")
+        lbl_sub.setStyleSheet("color: #1ED484; font-size: 12px; font-weight: 800;")
+        cl.addWidget(lbl_sub)
+
+        lbl_body = QLabel(
+            "Checking for updates keeps your device safe and improves flashing reliability. "
+            "Leaf Flasher PC stays 100% offline — click below or click the Leaf Flasher logo anytime to check GitHub Releases. "
+            "You can disable this popup if you prefer, though checking releases regularly is recommended."
+        )
+        lbl_body.setWordWrap(True)
+        lbl_body.setStyleSheet("color: #D6E6DE; font-size: 12px; font-weight: 600;")
+        cl.addWidget(lbl_body)
+
+        btn_pc_rel = GlowButton("Open PC Releases (Windows & Linux)", glow_color="#1ED484")
+        btn_pc_rel.setObjectName("PillPrimary")
+        btn_pc_rel.clicked.connect(lambda: webbrowser.open("https://github.com/devvsid/LeafFlasher-PC/releases"))
+        btn_and_rel = GlowButton("Open Android Releases (LeafFlasher)", glow_color="#38BDF8")
+        btn_and_rel.setObjectName("ChoiceBtn")
+        btn_and_rel.clicked.connect(lambda: webbrowser.open("https://github.com/devvsid/LeafFlasher/releases"))
+        btn_tg = GlowButton("Join Telegram Support (@leafflashersupport)", glow_color="#8BD8B5")
+        btn_tg.setObjectName("ChoiceBtn")
+        btn_tg.clicked.connect(lambda: webbrowser.open("https://t.me/leafflashersupport"))
+        cl.addWidget(btn_pc_rel)
+        cl.addWidget(btn_and_rel)
+        cl.addWidget(btn_tg)
+
+        brow = QHBoxLayout()
+        brow.setSpacing(10)
+        btn_never = GlowButton("Do Not Show Again", glow_color="#8CA398")
+        btn_never.setObjectName("ChoiceBtn")
+
+        def _never():
+            p = self._load_pc_prefs()
+            p["hide_update_reminder"] = True
+            self._save_pc_prefs(p)
+            dlg.accept()
+
+        btn_never.clicked.connect(_never)
+        btn_dismiss = GlowButton("Dismiss", glow_color="#1ED484")
+        btn_dismiss.setObjectName("ChoiceBtn")
+        btn_dismiss.clicked.connect(dlg.accept)
+        brow.addWidget(btn_never, 1)
+        brow.addWidget(btn_dismiss, 1)
+        cl.addLayout(brow)
+
+        lay.addWidget(card)
+        enable_click_outside_dismiss(dlg, card)
+        animate_dialog_entrance(dlg, parent=self)
+        dlg.exec()
 
     def _on_rom_extract_progress(self, done: int, total: int, speed: float, label: str):
         pct = max(0, min(100, int((done * 100) / max(1, total))))
@@ -6097,13 +6230,74 @@ class LeafFlasherMainWindow(QMainWindow):
             f"4. {tr('fg_watch_progress_tools', 'Watch Progress & Tools')}\n"
             f"{tr('fg_while_flashing_runs_everything_unnecessary', 'Watch live transfer progress, Pause/Cancel anytime, or use Tools for reboots and commands.')}"
         )
-        show_info_popup(
-            self,
-            "Leaf Flasher",
-            body,
-            tr("fg_tap_any_small_i_button_anywhere_in_the_app", "Click any (i) button anywhere in the app to read a simple explanation."),
-            anchor=anchor
-        )
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Leaf Flasher Guide & Updates")
+        dlg.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        dlg.setAttribute(Qt.WA_TranslucentBackground)
+        dlg.setMinimumWidth(540)
+        dlg.setMaximumWidth(640)
+
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(16, 16, 16, 16)
+        card = OneUiBubbleFrame("OneUiCardAlt")
+        glow = QGraphicsDropShadowEffect(card)
+        glow.setBlurRadius(34)
+        glow.setOffset(0, 6)
+        glow.setColor(QColor(30, 212, 132, 70))
+        card.setGraphicsEffect(glow)
+
+        cl = QVBoxLayout(card)
+        cl.setSpacing(12)
+        cl.setContentsMargins(22, 20, 22, 20)
+
+        top = QHBoxLayout()
+        lbl_t = QLabel("Leaf Flasher Guide & Updates")
+        lbl_t.setStyleSheet("font-size: 17px; font-weight: 800; color: #F2F7F4;")
+        btn_x = GlowButton("✕", glow_color="#8CA398")
+        btn_x.setObjectName("InfoBtn")
+        btn_x.clicked.connect(dlg.accept)
+        top.addWidget(lbl_t, 1)
+        top.addWidget(btn_x)
+        cl.addLayout(top)
+
+        lbl_b = QLabel(body)
+        lbl_b.setWordWrap(True)
+        lbl_b.setStyleSheet("font-size: 12px; color: #D6E6DE; font-weight: 600;")
+        cl.addWidget(lbl_b)
+
+        upd_box = OneUiBubbleFrame("InnerTile")
+        ul = QVBoxLayout(upd_box)
+        ul.setContentsMargins(12, 10, 12, 10)
+        ul.setSpacing(8)
+        lbl_ut = QLabel("Update App & Support Links (100% Offline)")
+        lbl_ut.setStyleSheet("color: #7CE8B7; font-size: 12px; font-weight: 800; background: transparent; border: none;")
+        ul.addWidget(lbl_ut)
+        urow = QHBoxLayout()
+        urow.setSpacing(6)
+        b_pc = GlowButton("PC Releases", glow_color="#1ED484")
+        b_pc.setObjectName("SmallChipBtn")
+        b_pc.clicked.connect(lambda: webbrowser.open("https://github.com/devvsid/LeafFlasher-PC/releases"))
+        b_and = GlowButton("Android Releases", glow_color="#38BDF8")
+        b_and.setObjectName("SmallChipBtn")
+        b_and.clicked.connect(lambda: webbrowser.open("https://github.com/devvsid/LeafFlasher/releases"))
+        b_tg = GlowButton("@leafflashersupport", glow_color="#8BD8B5")
+        b_tg.setObjectName("SmallChipBtn")
+        b_tg.clicked.connect(lambda: webbrowser.open("https://t.me/leafflashersupport"))
+        urow.addWidget(b_pc)
+        urow.addWidget(b_and)
+        urow.addWidget(b_tg)
+        ul.addLayout(urow)
+        cl.addWidget(upd_box)
+
+        b_ok = GlowButton(tr("ui_got_it", "Got It"), glow_color="#1ED484")
+        b_ok.setObjectName("PillPrimary")
+        b_ok.clicked.connect(dlg.accept)
+        cl.addWidget(b_ok)
+
+        lay.addWidget(card)
+        enable_click_outside_dismiss(dlg, card)
+        animate_dialog_entrance(dlg, anchor=anchor, parent=self)
+        dlg.exec()
 
 
 def main():
