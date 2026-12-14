@@ -73,7 +73,7 @@ Step-by-step zero-to-done instructions for every platform (each guide links to a
 - **4-Step Guided Full ROM Flasher:** Flash compressed ROM archives (`.zip`, `.7z`, `.tar`, `.tar.gz`, `.tgz`, `.tar.xz`, `.txz`, `.tar.bz2`, `.tar.zst`, single-file `.gz`/`.xz`/`.bz2`/`.zst`, and nested archives inside archives!), A/B OTA `payload.bin`s, or extracted folders with clear choices for **Slot A / B / A+B**, **Restart Phone / Bootloader / Reboot Recovery**, **Clean Wipe vs. Dirty Update**, **per-image Flash/Skip exclusions** inside `Files`, **extra Magisk / KernelSU `.img` overrides** (with automatic partition target prompt for unrecognized filenames), **Port ROM logical partition cleanup** on user selection, and **dm-verity disable**.
 - **Non-Panic Flashing Hints & Interactive Error Fixes:** Displays live USB & Bootloader → FastbootD instructions above progress so screen reboots never confuse you, and **Fix This Error** helpers diagnose failures with 1-click **Auto-Free Logical Space** (`super_empty.img` / logical cleanup) or **Switch to FastbootD** repair actions.
 - **Developer `.bat` / `.sh` Script Compatibility:** Detects and executes developer `.bat` / `.cmd` / `.sh` flashing scripts (including multi-line loops, variable expansion, `delete-logical-partition`, `create-logical-partition`, `resize-logical-partition`, and direct-FastbootD sequences) with full **Flash Order** sequence inspection and a choice between **Use Provided Script** and the **Built-in 4-Way** wizard.
-- **Native ADB / Recovery File Manager (`Files` Tab):** Automatically enables when connected via Recovery ADB or OS USB Debugging — browse device storage, multi-select, **Copy from PC** ↔ **Copy to PC** (host ↔ target transfers), **Copy / Cut / Paste Here** (ZArchiver-style clipboard), create folders, write files, rename, delete, upload, and download directly.
+- **Native ADB / Recovery / MTP File Manager (`Files` Tab):** Automatically enables when connected via **OS File Transfer (MTP)**, **Recovery ADB**, or **OS USB Debugging** — browse **Host Device (PC)** ↔ **Target Device (Phone)** in Leaf Flasher's native Choose-ROM-styled browser, view/edit text files, **Copy / Cut / Paste Here** across host and phone (files & folders), create folders, write files, rename, delete, upload, and download directly.
 - **Automatic Bootloader ↔ FastbootD Switching:** Automatically flashes firmware partitions in **Bootloader**, reboots into **FastbootD** for dynamic logical partitions (`system`, `vendor`, `product`, `odm`, `*_dlkm`), cancels stuck snapshots, and reclaims opposite-slot `super` space when needed.
 - **Windows USB Driver Self-Checkup & Repair:** Instant PnP USB scan alerts you when Windows hits a **Code 28 / missing WinUSB driver** during Bootloader or FastbootD transitions, with a built-in universal **Fix USB Driver** installer.
 - **Universal Connection Detection & Cross-Mode Reboot Controls:** Detects **OS File Transfer (MTP)**, **OS ADB**, **ADB Unauthorized**, **Recovery ADB**, **Recovery ADB Sideload**, **Bootloader**, and **FastbootD** smoothly across Windows & Linux, with **Reboot Controls** working across all ADB and Fastboot modes.
@@ -122,6 +122,11 @@ Step-by-step zero-to-done instructions for every platform (each guide links to a
 <p align="center">
   <img src="docs/screenshots/tools.png" alt="Tools, Command Runner & Grab Device Logs" /><br />
   <b>Tools</b> — Command Runner, Reboot Controls, Slot switcher, Grab Device Logs &amp; Format Data
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/files.png" alt="Dual Host & Target Native File Browser (MTP & ADB)" /><br />
+  <b>Files</b> — ZArchiver-style Host PC &amp; Target Phone explorer across OS File Transfer (MTP), Recovery ADB, and USB Debugging
 </p>
 
 ---

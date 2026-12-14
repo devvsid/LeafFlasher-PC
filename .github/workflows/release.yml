@@ -52,7 +52,7 @@ jobs:
 
       - name: Verify Python Syntax & Imports
         run: |
-          python -m py_compile i18n.py pt_bridge.py flash_engine.py payload_dumper.py usb_transport.py driver_check.py log_grabber.py main.py
+          python -m py_compile i18n.py pt_bridge.py mtp_bridge.py flash_engine.py payload_dumper.py usb_transport.py driver_check.py log_grabber.py main.py
 
       - name: Build Linux Binary
         run: python -m PyInstaller --noconfirm LeafFlasher.spec
@@ -219,7 +219,7 @@ jobs:
 
       - name: Verify Python Syntax & Imports
         run: |
-          python -m py_compile i18n.py pt_bridge.py flash_engine.py payload_dumper.py usb_transport.py driver_check.py log_grabber.py main.py
+          python -m py_compile i18n.py pt_bridge.py mtp_bridge.py flash_engine.py payload_dumper.py usb_transport.py driver_check.py log_grabber.py main.py
 
       - name: Build Windows Standalone EXE
         run: python -m PyInstaller --noconfirm LeafFlasher.spec
@@ -353,7 +353,7 @@ jobs:
             echo '### Links'
             echo "- Guide, screenshots & build instructions: [README](https://github.com/${GITHUB_REPOSITORY}#readme)"
             echo '- Companion Android App: [devvsid/LeafFlasher](https://github.com/devvsid/LeafFlasher)'
-            echo '- Telegram: [@sid_imp](https://t.me/sid_imp)'
+            echo '- Telegram Support Channel: [@leafflashersupport](https://t.me/leafflashersupport)'
           } > release/release-body.md
 
           echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"

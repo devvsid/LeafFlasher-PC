@@ -113,6 +113,15 @@ from pt_bridge import (
     fastboot_has_device,
     run_tool,
 )
+from mtp_bridge import (
+    mtp_delete,
+    mtp_list_dir,
+    mtp_mkdir,
+    mtp_pull_file,
+    mtp_push_file,
+    mtp_read_text_file,
+    mtp_rename,
+)
 from usb_transport import (
     DeviceInfo,
     DeviceMode,
@@ -2118,9 +2127,6 @@ class LeafFlasherMainWindow(QMainWindow):
 
         title_col = QVBoxLayout()
         title_col.setSpacing(3)
-        title_row = QHBoxLayout()
-        title_row.setContentsMargins(0, 0, 0, 0)
-        title_row.setSpacing(6)
         lbl_app = GradientTextLabel(
             "Leaf Flasher",
             20,
@@ -2128,15 +2134,7 @@ class LeafFlasherMainWindow(QMainWindow):
             bold=True,
             letter_spacing=0.3,
         )
-        ver_pill = QLabel(f"v{APP_VERSION}")
-        ver_pill.setStyleSheet(
-            "background-color: #16201B; color: #8BD8B5; font-size: 10px; font-weight: 800; "
-            "padding: 2px 7px; border-radius: 9px;"
-        )
-        title_row.addWidget(lbl_app)
-        title_row.addWidget(ver_pill)
-        title_row.addStretch(1)
-        title_col.addLayout(title_row)
+        title_col.addWidget(lbl_app)
 
         author_pill = QFrame()
         author_pill.setStyleSheet("background-color: #123022; border: none; border-radius: 10px;")
@@ -2150,9 +2148,16 @@ class LeafFlasherMainWindow(QMainWindow):
         ap_txt.setMinimumWidth(68)
         ap_lay.addWidget(ap_dot)
         ap_lay.addWidget(ap_txt)
+        ver_pill = QLabel(f"v{APP_VERSION}")
+        ver_pill.setStyleSheet(
+            "background-color: #16201B; color: #8BD8B5; font-size: 10px; font-weight: 800; "
+            "padding: 2px 7px; border-radius: 9px;"
+        )
         ap_row = QHBoxLayout()
         ap_row.setContentsMargins(0, 0, 0, 0)
+        ap_row.setSpacing(6)
         ap_row.addWidget(author_pill)
+        ap_row.addWidget(ver_pill)
         ap_row.addStretch(1)
         title_col.addLayout(ap_row)
 
@@ -3315,6 +3320,8 @@ class LeafFlasherMainWindow(QMainWindow):
             item = self.files_qrow.takeAt(0)
             w = item.widget()
             if w is not None:
+                w.hide()
+                w.setParent(None)
                 w.deleteLater()
         if self.files_pane == "host":
             home = os.path.expanduser("~")
@@ -3330,23 +3337,30 @@ class LeafFlasherMainWindow(QMainWindow):
                         chips.append((drv[:2], drv))
             else:
                 chips.append(("/", "/"))
+        elif self.current_mode == DeviceMode.OS_MTP:
+            chips = [("MTP Storages", "/")]
         else:
             chips = [
                 (p, p)
                 for p in ("/sdcard", "/sdcard/Download", "/storage/emulated/0", "/", "/tmp", "/data/local/tmp")
             ]
         for label, qp in chips:
-            qb = GlowButton(label)
+            qb = GlowButton(label, parent=self.files_qwrap)
             qb.setObjectName("SmallChipBtn")
             qb.clicked.connect(lambda _, p=qp: self._refresh_adb_files(p))
             self.files_qrow.addWidget(qb)
         self.files_qrow.addStretch(1)
+
+    def _is_target_mtp(self) -> bool:
+        return self.current_mode == DeviceMode.OS_MTP
 
     def _refresh_adb_files(self, path: Optional[str] = None):
         if self.files_pane == "host":
             target = os.path.abspath((path if path is not None else self.pc_dir).strip() or os.path.expanduser("~"))
             self.pc_dir = target
             self.files_path_input.setText(target)
+            if hasattr(self, "lbl_files_breadcrumb"):
+                self.lbl_files_breadcrumb.setText(target)
             self.lbl_files_status.setText(f"Loading Host: {target}…")
 
             def run_host():
@@ -3373,14 +3387,23 @@ class LeafFlasherMainWindow(QMainWindow):
             threading.Thread(target=run_host, daemon=True).start()
             return
 
+        is_mtp = self._is_target_mtp()
         target = (path if path is not None else self.adb_dir).strip() or "/"
-        target = "/" if target == "/" else target.rstrip("/")
+        if is_mtp and not target.startswith("/mtp/"):
+            target = "/"
+        else:
+            target = "/" if target == "/" else target.rstrip("/")
         self.adb_dir = target
         self.files_path_input.setText(target)
-        self.lbl_files_status.setText(f"Loading Target: {target}…")
+        if hasattr(self, "lbl_files_breadcrumb"):
+            self.lbl_files_breadcrumb.setText("MTP Storages" if (is_mtp and target == "/") else target)
+        self.lbl_files_status.setText(f"Loading Target{' (MTP)' if is_mtp else ''}: {target}…")
 
         def run():
-            ok, entries, err = adb_list_dir(target)
+            if is_mtp:
+                ok, entries, err = mtp_list_dir(target)
+            else:
+                ok, entries, err = adb_list_dir(target)
             self.signals.files_loaded.emit(ok, entries, err)
 
         threading.Thread(target=run, daemon=True).start()
@@ -3397,15 +3420,31 @@ class LeafFlasherMainWindow(QMainWindow):
         self.adb_entries = entries
         for ent in entries:
             is_dir = bool(ent["is_dir"])
+            nm = str(ent["name"])
+            low = nm.lower()
+            is_arch = (not is_dir) and low.endswith((".zip", ".7z", ".tar", ".tgz", ".txz", ".tar.gz", ".tar.xz", ".tar.zst"))
+            is_img = (not is_dir) and low.endswith((".img", ".bin", ".raw"))
+            is_scr = (not is_dir) and low.endswith((".sh", ".bat"))
             sz_txt = "Folder" if is_dir else format_bytes(int(ent["size"]))
-            prefix = "📁" if is_dir else "📄"
-            it = QListWidgetItem(f"{prefix}  {ent['name']}   ({sz_txt})")
+            it = QListWidgetItem(f"{nm}   ({sz_txt})" if sz_txt else nm)
+            if is_dir:
+                it.setIcon(svg_icon("folder", "#8BD8B5", 17))
+            elif is_arch:
+                it.setIcon(svg_icon("archive", "#38BDF8", 17))
+            elif is_img:
+                it.setIcon(svg_icon("layers", "#1ED484", 17))
+            elif is_scr:
+                it.setIcon(svg_icon("terminal", "#8BD8B5", 17))
+            else:
+                it.setIcon(svg_icon("note_add", "#9BB0A5", 17))
             it.setData(Qt.UserRole, ent)
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
             it.setCheckState(Qt.Unchecked)
+            if is_arch:
+                it.setBackground(QColor("#0F2A33"))
             self.files_list.addItem(it)
         self.files_list.setUpdatesEnabled(True)
-        pane_lbl = "Host PC" if self.files_pane == "host" else "Target Phone"
+        pane_lbl = "Host PC" if self.files_pane == "host" else ("Target Phone (MTP)" if self._is_target_mtp() else "Target Phone (ADB)")
         self.lbl_files_status.setText(f"{pane_lbl}: {len(entries)} item(s) in {cur_dir}")
 
     def _on_adb_files_op_done(self, ok: bool, msg: str):
@@ -3430,6 +3469,11 @@ class LeafFlasherMainWindow(QMainWindow):
                 self._refresh_adb_files(parent)
             return
         if self.adb_dir == "/":
+            return
+        if self._is_target_mtp():
+            segs = [s for s in self.adb_dir.removeprefix("/mtp/").split("/") if s]
+            parent = "/" if len(segs) <= 2 else "/mtp/" + "/".join(segs[:-1])
+            self._refresh_adb_files(parent)
             return
         parent = self.adb_dir.rsplit("/", 1)[0] or "/"
         self._refresh_adb_files(parent)
@@ -3484,6 +3528,7 @@ class LeafFlasherMainWindow(QMainWindow):
 
         dest_is_host = (self.files_pane == "host")
         dest = self.pc_dir if dest_is_host else self.adb_dir
+        is_mtp = self._is_target_mtp()
 
         def run():
             import shutil as _sh
@@ -3504,8 +3549,11 @@ class LeafFlasherMainWindow(QMainWindow):
                                 _sh.copy2(p, dst)
                         ok_cnt += 1
                     elif src_is_host and not dest_is_host:
-                        remote = f"/{os.path.basename(p)}" if dest == "/" else f"{dest}/{os.path.basename(p)}"
-                        ok, msg = adb_push_file(p, remote)
+                        if is_mtp:
+                            ok, msg = mtp_push_file(p, dest)
+                        else:
+                            remote = f"/{os.path.basename(p)}" if dest == "/" else f"{dest}/{os.path.basename(p)}"
+                            ok, msg = adb_push_file(p, remote)
                         if ok:
                             if op == "cut":
                                 if os.path.isdir(p):
@@ -3517,15 +3565,32 @@ class LeafFlasherMainWindow(QMainWindow):
                             last_err = msg
                     elif (not src_is_host) and dest_is_host:
                         dst = os.path.join(dest, os.path.basename(p.rstrip("/")))
-                        ok, msg = adb_pull_file(p, dst)
+                        if p.startswith("/mtp/") or is_mtp:
+                            ok, msg = mtp_pull_file(p, dst)
+                        else:
+                            ok, msg = adb_pull_file(p, dst)
                         if ok:
                             if op == "cut":
-                                adb_delete([p])
+                                if p.startswith("/mtp/") or is_mtp:
+                                    mtp_delete([p])
+                                else:
+                                    adb_delete([p])
                             ok_cnt += 1
                         else:
                             last_err = msg
                     else:
-                        ok, msg = adb_copy(p, dest) if op == "copy" else adb_move(p, dest)
+                        if is_mtp or p.startswith("/mtp/"):
+                            tmp_d = tempfile.mkdtemp(prefix="leaf_mtp_cp_")
+                            try:
+                                staged = os.path.join(tmp_d, os.path.basename(p.rstrip("/")))
+                                ok1, m1 = mtp_pull_file(p, staged)
+                                ok, msg = mtp_push_file(staged, dest) if ok1 else (False, m1)
+                                if ok and op == "cut":
+                                    mtp_delete([p])
+                            finally:
+                                _sh.rmtree(tmp_d, ignore_errors=True)
+                        else:
+                            ok, msg = adb_copy(p, dest) if op == "copy" else adb_move(p, dest)
                         if ok:
                             ok_cnt += 1
                         else:
@@ -3556,12 +3621,17 @@ class LeafFlasherMainWindow(QMainWindow):
         out_dir = os.path.join(os.path.expanduser("~"), "Downloads", "LeafFlasher", "Files")
         os.makedirs(out_dir, exist_ok=True)
 
+        is_mtp = self._is_target_mtp()
+
         def run():
             ok_cnt = 0
             last_err = ""
             for ent in sel:
                 dst = os.path.join(out_dir, str(ent["name"]))
-                res_ok, msg = adb_pull_file(str(ent["full_path"]), dst)
+                if is_mtp or str(ent["full_path"]).startswith("/mtp/"):
+                    res_ok, msg = mtp_pull_file(str(ent["full_path"]), dst)
+                else:
+                    res_ok, msg = adb_pull_file(str(ent["full_path"]), dst)
                 if res_ok:
                     ok_cnt += 1
                 else:
@@ -3587,9 +3657,10 @@ class LeafFlasherMainWindow(QMainWindow):
                 self._on_adb_files_op_done(False, str(exc))
             return
         target = f"/{clean}" if self.adb_dir == "/" else f"{self.adb_dir}/{clean}"
+        is_mtp = self._is_target_mtp()
 
         def run():
-            res_ok, msg = adb_mkdir(target)
+            res_ok, msg = mtp_mkdir(target) if is_mtp else adb_mkdir(target)
             self.signals.files_op_done.emit(res_ok, f"Created {clean}" if res_ok else msg)
 
         threading.Thread(target=run, daemon=True).start()
@@ -3615,7 +3686,8 @@ class LeafFlasherMainWindow(QMainWindow):
                 return
             self._open_text_edit_dialog(fname, text, is_host=True, full_path=fpath)
         else:
-            ok, text = adb_read_text_file(fpath)
+            is_mtp = self._is_target_mtp() or fpath.startswith("/mtp/")
+            ok, text = mtp_read_text_file(fpath) if is_mtp else adb_read_text_file(fpath)
             if not ok:
                 self._show_workspace_banner(False, text or "Failed to read file")
                 return
@@ -3633,12 +3705,25 @@ class LeafFlasherMainWindow(QMainWindow):
             except Exception as exc:
                 self._on_adb_files_op_done(False, str(exc))
         else:
+            is_mtp = self._is_target_mtp() or full_path.startswith("/mtp/")
+            dest_dir = self.adb_dir
+
             def run():
                 fd, tmp_p = tempfile.mkstemp(prefix="leaf_adb_edit_")
                 try:
                     with os.fdopen(fd, "w", encoding="utf-8") as fh:
                         fh.write(content)
-                    res_ok, msg = adb_push_file(tmp_p, full_path)
+                    if is_mtp:
+                        mtp_delete([full_path])
+                        named_p = os.path.join(os.path.dirname(tmp_p), fname)
+                        shutil.copy2(tmp_p, named_p)
+                        res_ok, msg = mtp_push_file(named_p, dest_dir)
+                        try:
+                            os.remove(named_p)
+                        except Exception:
+                            pass
+                    else:
+                        res_ok, msg = adb_push_file(tmp_p, full_path)
                     self.signals.files_op_done.emit(res_ok, f"Saved {fname}" if res_ok else msg)
                 finally:
                     try:
@@ -3666,19 +3751,19 @@ class LeafFlasherMainWindow(QMainWindow):
                 self._on_adb_files_op_done(False, str(exc))
             return
         remote = f"/{clean}" if self.adb_dir == "/" else f"{self.adb_dir}/{clean}"
+        dest_dir = self.adb_dir
+        is_mtp = self._is_target_mtp()
 
         def run():
-            fd, tmp_p = tempfile.mkstemp(prefix="leaf_adb_write_")
+            tmp_dir = tempfile.mkdtemp(prefix="leaf_adb_write_")
+            tmp_p = os.path.join(tmp_dir, clean)
             try:
-                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                with open(tmp_p, "w", encoding="utf-8") as fh:
                     fh.write(content)
-                res_ok, msg = adb_push_file(tmp_p, remote)
+                res_ok, msg = mtp_push_file(tmp_p, dest_dir) if is_mtp else adb_push_file(tmp_p, remote)
                 self.signals.files_op_done.emit(res_ok, f"Saved {clean}" if res_ok else msg)
             finally:
-                try:
-                    os.remove(tmp_p)
-                except Exception:
-                    pass
+                shutil.rmtree(tmp_dir, ignore_errors=True)
 
         threading.Thread(target=run, daemon=True).start()
 
@@ -3700,10 +3785,12 @@ class LeafFlasherMainWindow(QMainWindow):
             except Exception as exc:
                 self._on_adb_files_op_done(False, str(exc))
             return
+        old_p = str(ent["full_path"])
         new_path = f"/{clean}" if self.adb_dir == "/" else f"{self.adb_dir}/{clean}"
+        is_mtp = self._is_target_mtp() or old_p.startswith("/mtp/")
 
         def run():
-            res_ok, msg = adb_rename(str(ent["full_path"]), new_path)
+            res_ok, msg = mtp_rename(old_p, clean) if is_mtp else adb_rename(old_p, new_path)
             self.signals.files_op_done.emit(res_ok, f"Renamed to {clean}" if res_ok else msg)
 
         threading.Thread(target=run, daemon=True).start()
@@ -3737,9 +3824,10 @@ class LeafFlasherMainWindow(QMainWindow):
                     last_err = str(exc)
             self._on_adb_files_op_done(ok_cnt == len(paths), f"Deleted {ok_cnt} item(s)" if ok_cnt == len(paths) else last_err)
             return
+        is_mtp = self._is_target_mtp() or any(p.startswith("/mtp/") for p in paths)
 
         def run():
-            res_ok, msg = adb_delete(paths)
+            res_ok, msg = mtp_delete(paths) if is_mtp else adb_delete(paths)
             self.signals.files_op_done.emit(res_ok, f"Deleted {len(paths)} item(s)" if res_ok else msg)
 
         threading.Thread(target=run, daemon=True).start()
@@ -3749,13 +3837,17 @@ class LeafFlasherMainWindow(QMainWindow):
         if not files:
             return
         dest = self.adb_dir
+        is_mtp = self._is_target_mtp()
 
         def run():
             ok_cnt = 0
             last_err = ""
             for fp in files:
-                remote = f"/{os.path.basename(fp)}" if dest == "/" else f"{dest}/{os.path.basename(fp)}"
-                res_ok, msg = adb_push_file(fp, remote)
+                if is_mtp:
+                    res_ok, msg = mtp_push_file(fp, dest)
+                else:
+                    remote = f"/{os.path.basename(fp)}" if dest == "/" else f"{dest}/{os.path.basename(fp)}"
+                    res_ok, msg = adb_push_file(fp, remote)
                 if res_ok:
                     ok_cnt += 1
                 else:
@@ -3772,14 +3864,16 @@ class LeafFlasherMainWindow(QMainWindow):
         save_to, _ = QFileDialog.getSaveFileName(self, "Download File", str(ent["name"]), "All Files (*.*)")
         if not save_to:
             return
+        src_p = str(ent["full_path"])
+        is_mtp = self._is_target_mtp() or src_p.startswith("/mtp/")
 
         def run():
-            res_ok, msg = adb_pull_file(str(ent["full_path"]), save_to)
+            res_ok, msg = mtp_pull_file(src_p, save_to) if is_mtp else adb_pull_file(src_p, save_to)
             self.signals.files_op_done.emit(res_ok, f"Downloaded {ent['name']}" if res_ok else msg)
 
         threading.Thread(target=run, daemon=True).start()
 
-    # ---------------- ADB FILES TAB (ZArchiver-Style Explorer) ----------------
+    # ---------------- ADB / MTP FILES TAB (ROM-Browser Styled Dual ZArchiver Explorer) ----------------
     def _build_files_tab(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
@@ -3792,16 +3886,18 @@ class LeafFlasherMainWindow(QMainWindow):
         l1.setSpacing(10)
 
         hdr = QHBoxLayout()
-        lbl_t = QLabel("Leaf File Browser (Host ↔ Target)")
+        lbl_t = QLabel("Leaf File Browser (Host & Target)")
         lbl_t.setStyleSheet("font-size: 16px; font-weight: 800; color: #F2F7F4;")
         hdr.addWidget(lbl_t, 1)
-        btn_up = GlowButton("Up")
-        btn_up.setObjectName("SmallChipBtn")
-        btn_up.clicked.connect(self._adb_navigate_up)
+        btn_edit_p = GlowButton("Edit Path")
+        btn_edit_p.setObjectName("SmallChipBtn")
+        btn_edit_p.clicked.connect(lambda: self.files_path_wrap.setVisible(not self.files_path_wrap.isVisible()))
         btn_ref = GlowButton("Refresh", glow_color="#1ED484")
         btn_ref.setObjectName("SmallChipBtn")
-        btn_ref.clicked.connect(lambda: self._refresh_adb_files(self.files_path_input.text()))
-        hdr.addWidget(btn_up)
+        btn_ref.setIcon(svg_icon("refresh", "#1ED484", 14))
+        btn_ref.setIconSize(QSize(14, 14))
+        btn_ref.clicked.connect(lambda: self._refresh_adb_files())
+        hdr.addWidget(btn_edit_p)
         hdr.addWidget(btn_ref)
         l1.addLayout(hdr)
 
@@ -3810,24 +3906,40 @@ class LeafFlasherMainWindow(QMainWindow):
         prow_pane.setSpacing(8)
         self.btn_pane_host = GlowButton("Host Device (PC)", glow_color="#0EA5E9")
         self.btn_pane_host.setObjectName("ChoiceBtn")
+        self.btn_pane_host.setIcon(svg_icon("phone", "#38BDF8", 16))
+        self.btn_pane_host.setIconSize(QSize(16, 16))
         self.btn_pane_host.setProperty("selected", False)
         self.btn_pane_host.clicked.connect(lambda: self._set_files_pane("host"))
         self.btn_pane_target = GlowButton("Target Device (Phone)", glow_color="#1ED484")
         self.btn_pane_target.setObjectName("ChoiceBtn")
+        self.btn_pane_target.setIcon(svg_icon("folder", "#1ED484", 16))
+        self.btn_pane_target.setIconSize(QSize(16, 16))
         self.btn_pane_target.setProperty("selected", True)
         self.btn_pane_target.clicked.connect(lambda: self._set_files_pane("target"))
         prow_pane.addWidget(self.btn_pane_host, 1)
         prow_pane.addWidget(self.btn_pane_target, 1)
         l1.addLayout(prow_pane)
 
-        # Quick storage chips
-        self.files_qrow = QHBoxLayout()
-        self.files_qrow.setSpacing(6)
-        l1.addLayout(self.files_qrow)
-        self._rebuild_files_quick_chips()
+        # Choose-ROM Styled Breadcrumb Bar (Up pill + monospace path pill)
+        bc_bar = QFrame()
+        bc_bar.setStyleSheet("background-color: #141E1A; border-radius: 14px;")
+        bc_lay = QHBoxLayout(bc_bar)
+        bc_lay.setContentsMargins(10, 7, 10, 7)
+        bc_lay.setSpacing(8)
+        btn_up = GlowButton("Up", glow_color="#1ED484")
+        btn_up.setObjectName("SmallChipBtn")
+        btn_up.clicked.connect(self._adb_navigate_up)
+        self.lbl_files_breadcrumb = QLabel("/sdcard")
+        self.lbl_files_breadcrumb.setStyleSheet("color: #7CE8B7; font-family: Consolas, monospace; font-size: 12px; font-weight: 700; background: transparent; border: none;")
+        bc_lay.addWidget(btn_up)
+        bc_lay.addWidget(self.lbl_files_breadcrumb, 1)
+        l1.addWidget(bc_bar)
 
-        # Path bar
-        prow = QHBoxLayout()
+        # Collapsible Path Input (toggled via Edit Path)
+        self.files_path_wrap = QWidget()
+        self.files_path_wrap.setVisible(False)
+        prow = QHBoxLayout(self.files_path_wrap)
+        prow.setContentsMargins(0, 0, 0, 0)
         prow.setSpacing(8)
         self.files_path_input = QLineEdit("/sdcard")
         self.files_path_input.returnPressed.connect(lambda: self._refresh_adb_files(self.files_path_input.text()))
@@ -3836,7 +3948,16 @@ class LeafFlasherMainWindow(QMainWindow):
         btn_go.clicked.connect(lambda: self._refresh_adb_files(self.files_path_input.text()))
         prow.addWidget(self.files_path_input, 1)
         prow.addWidget(btn_go)
-        l1.addLayout(prow)
+        l1.addWidget(self.files_path_wrap)
+
+        # Quick storage chips
+        self.files_qwrap = QWidget()
+        self.files_qwrap.setStyleSheet("background: transparent;")
+        self.files_qrow = QHBoxLayout(self.files_qwrap)
+        self.files_qrow.setContentsMargins(0, 0, 0, 0)
+        self.files_qrow.setSpacing(6)
+        l1.addWidget(self.files_qwrap)
+        self._rebuild_files_quick_chips()
 
         # Sticky ZArchiver-style Clipboard Banner
         self.files_clip_bar = OneUiBubbleFrame("StatusCardGreen")
@@ -3857,41 +3978,48 @@ class LeafFlasherMainWindow(QMainWindow):
         fcl.addWidget(btn_clip_clr)
         l1.addWidget(self.files_clip_bar)
 
-        # ZArchiver-style Action Bar
-        arow = QHBoxLayout()
-        arow.setSpacing(6)
-        for label, fn in (
-            ("+ Folder", self._adb_new_folder),
-            ("+ Write File", self._adb_write_file),
-            ("Edit Text", self._adb_view_edit_selected),
-            ("Copy", self._adb_copy_selected),
-            ("Cut", self._adb_cut_selected),
-            ("Rename", self._adb_rename_selected),
-            ("Copy to PC", self._adb_copy_to_pc),
-            ("Upload", self._adb_upload_files),
-            ("Download", self._adb_download_selected),
-            ("Delete", self._adb_delete_selected),
-            ("Select All", self._adb_select_all),
+        # ZArchiver-style Action Bar (2 balanced rows so nothing overflows horizontally)
+        for row_actions in (
+            (
+                ("+ Folder", self._adb_new_folder),
+                ("+ Write File", self._adb_write_file),
+                ("Edit Text", self._adb_view_edit_selected),
+                ("Rename", self._adb_rename_selected),
+                ("Select All", self._adb_select_all),
+            ),
+            (
+                ("Copy", self._adb_copy_selected),
+                ("Cut", self._adb_cut_selected),
+                ("Copy to PC", self._adb_copy_to_pc),
+                ("Upload", self._adb_upload_files),
+                ("Download", self._adb_download_selected),
+                ("Delete", self._adb_delete_selected),
+            ),
         ):
-            ab = GlowButton(label, glow_color="#EF4444" if label == "Delete" else "#1ED484")
-            ab.setObjectName("SmallChipBtn")
-            ab.clicked.connect(fn)
-            arow.addWidget(ab)
-        arow.addStretch(1)
-        l1.addLayout(arow)
+            arow = QHBoxLayout()
+            arow.setSpacing(6)
+            for label, fn in row_actions:
+                ab = GlowButton(label, glow_color="#EF4444" if label == "Delete" else "#1ED484")
+                ab.setObjectName("SmallChipBtn")
+                ab.clicked.connect(fn)
+                arow.addWidget(ab)
+            arow.addStretch(1)
+            l1.addLayout(arow)
 
         self.files_list = QListWidget()
         self.files_list.setMinimumHeight(340)
+        self.files_list.setIconSize(QSize(18, 18))
         self.files_list.setSpacing(4)
         self.files_list.setStyleSheet(
-            "QListWidget { background-color: #0B120F; border: 1px solid #1F3029; border-radius: 16px; padding: 8px; }"
-            "QListWidget::item { color: #F2F7F4; padding: 7px 10px; border-radius: 10px; font-weight: 700; }"
+            "QListWidget { background-color: #0E1512; border: 1px solid #1E2E27; border-radius: 18px; padding: 8px; }"
+            "QListWidget::item { color: #F2F7F4; padding: 8px 12px; border-radius: 14px; font-weight: 700; }"
+            "QListWidget::item:hover { background-color: #16221C; }"
             "QListWidget::item:selected { background-color: #123022; color: #7CE8B7; }"
         )
         self.files_list.itemDoubleClicked.connect(self._on_adb_file_double_clicked)
         l1.addWidget(self.files_list, 1)
 
-        self.lbl_files_status = QLabel("Connect phone in Recovery ADB or USB Debugging to browse files.")
+        self.lbl_files_status = QLabel("Connect phone in File Transfer (MTP), Recovery ADB, or USB Debugging to browse files.")
         self.lbl_files_status.setStyleSheet("color: #9BB0A5; font-size: 11px; font-weight: 600;")
         l1.addWidget(self.lbl_files_status)
 
@@ -4148,12 +4276,14 @@ class LeafFlasherMainWindow(QMainWindow):
         if not getattr(self, "ui_locked", False):
             can_flash = (len(self.rom_items) > 0 and (self.wizard_step == 4 or (self.use_provided_script and bool(self.script_caps.get("hides_four_way_wizard")))) and self.current_mode.is_fastboot and not self.busy_usb)
             self.btn_start_flash.setEnabled(can_flash)
-        adb_files_ok = mode in (DeviceMode.ADB, DeviceMode.ADB_RECOVERY)
+        adb_files_ok = mode in (DeviceMode.ADB, DeviceMode.ADB_RECOVERY, DeviceMode.OS_MTP)
         if len(self.nav_btns) > 4:
+            prev_vis = self.nav_btns[4].isVisible()
             self.nav_btns[4].setVisible(adb_files_ok)
             if not adb_files_ok and self.stack.currentIndex() == 4:
                 self._switch_tab(0)
-            elif adb_files_ok and not self.adb_entries and hasattr(self, "files_list"):
+            elif adb_files_ok and hasattr(self, "files_list") and (not prev_vis or not self.adb_entries):
+                self._rebuild_files_quick_chips()
                 self._refresh_adb_files()
 
     def _pick_rom_zip(self):
